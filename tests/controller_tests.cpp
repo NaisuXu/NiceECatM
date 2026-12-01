@@ -99,6 +99,11 @@ public:
     Snapshot snapshot() const override {
         auto s=simulation_->snapshot();s.simulation=false;
         if(staleHealth.load())s.status="Working counter failed: inputs stale";
+        if(holdScan.load()&&s.connected) {
+            // Inventory may arrive before transport statistics have been
+            // initialized for the new map. Poison only this intermediate view.
+            s.cycles=75;s.missed=3;s.errors=2;s.actualCycleUs=1234;s.maxJitterUs=234;
+        }
         if(s.connected) {
             auto& names=s.slaves.back().pdoEntries.back().names;
             names={{0,"Discovered on scan "+std::to_string(scanNumber_)}};
@@ -169,6 +174,8 @@ int main() {
         view=controller.snapshot();
         check(view.busy&&view.scan.request==scanTicket&&view.scan.completed==1&&view.scan.total==int(view.slaves.size())&&
               view.scan.phase==ScanPhase::SdoDictionary&&!view.mapped,"Topology and completed count are visible while map is unavailable");
+        check(view.cycles==0&&view.missed==0&&view.actualCycleUs==0&&view.maxJitterUs==0&&view.errors==0&&view.wkc==0&&view.expectedWkc==0,
+              "Scan progress cannot publish old cycle metrics or an unconfirmed working counter");
         check(controller.pending(scanTicket)&&!controller.submit(state)&&!controller.submit(output)&&!controller.submit(dictionary),
               "Preparing scan rejects state and output changes and mailbox requests");
         check(waitFor([&]{

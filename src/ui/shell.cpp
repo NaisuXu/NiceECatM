@@ -277,16 +277,18 @@ void stateToolbar(Controller& c,const Snapshot& s) {
     const bool alError=s.connected&&std::any_of(s.slaves.begin(),s.slaves.end(),[](const Slave& slave){return (ui.allStates||slave.position==ui.selected)&&(slave.state&0x10);});
     std::string phase=!s.connected?tr("Not connected","未连接"):actual?stateName(actual):tr("MIXED","状态混合");
     if(alError)phase+=tr(" + ERR"," + 错误");
+    // Keep status text inside its own column when the scan changes AL state.
+    const bool compact=width<940.f;
+    float x=compact?126.f:140.f;
+    const float phaseWidth=font(fonts.regular)->CalcTextSizeA(12,10000,0,phase.c_str()).x;
+    const float phaseSize=12.f*std::min(1.f,(x-42.f-8.f)/phaseWidth);
     draw->AddRectFilled({origin.x+10,origin.y+13},{origin.x+34,origin.y+37},IM_COL32(233,245,246,255),5);
     ImGui::SetCursorPos({16,19});icon(Icon::Pulse,13,ImGui::ColorConvertFloat4ToU32(teal));
-    textAt(42,11,phase.c_str(),alError?red:s.connected?stateColor(actual):muted,fonts.regular,12);
+    textAt(42,11,phase.c_str(),alError?red:s.connected?stateColor(actual):muted,fonts.regular,phaseSize);
     const char* exchange=blocked(s)?tr("Working...","处理中"):s.running?tr("Cyclic I/O running","周期 I/O 运行中"):tr("Cyclic I/O stopped","周期 I/O 已停止");
     textAt(42,29,exchange,blocked(s)?amber:s.running?green:muted,fonts.small,8.f);
 
     // Cycle, target scope and AL-state buttons stay interactive in the same row.
-    const float phaseWidth=font(fonts.regular)->CalcTextSizeA(12,10000,0,phase.c_str()).x;
-    const bool compact=width<940.f;
-    float x=std::max(compact?126.f:140.f,42.f+phaseWidth+16.f);
     const float rowY=15.f;
     ImGui::PushFont(font(fonts.small),11);ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,9});
     const bool cycleEditable=!s.connected||(!s.running&&std::all_of(s.slaves.begin(),s.slaves.end(),[](const Slave& slave){const auto state=slave.state&0xf;return state==1||state==2;}));

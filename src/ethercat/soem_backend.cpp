@@ -892,8 +892,7 @@ public:
         view_.expectedWkc=context_->grouplist[0].outputsWKC*2+context_->grouplist[0].inputsWKC;
         if(!context_->grouplist[0].Obytes && !context_->grouplist[0].Ibytes && !context_->grouplist[0].mbxstatuslength)
             view_.expectedWkc=context_->slavecount; // read-only AL heartbeat WKC, no PDOs
-        view_.wkc=0;view_.cycles=0;view_.errors=0;invalidCycles_=0;
-        view_.actualCycleUs=0;view_.maxJitterUs=0;view_.missed=0;previousCycle_={};invalidSince_={};statePoll_=Clock::now();
+        statePoll_=Clock::now();
         stateMonitor_.reset();
         // SOEM config_init requests PRE-OP with ACK set. Digital I/O ESCs
         // using device emulation mirror that ACK bit into AL Status. Finish
@@ -1332,7 +1331,9 @@ public:
         pdoObjects_.reset();pdoObjectEntries_.reset();
         bootstrapSlaves_.clear();mailboxSessions_.clear();
         stateMonitor_.reset();statePoll_={};diagnostics_.clear();
-        view_.connected=false;view_.mapped=false;view_.running=false;view_.slaves.clear();view_.wkc=0;view_.expectedWkc=0;invalidSince_={};invalidCycles_=0;
+        view_.connected=false;view_.mapped=false;view_.running=false;view_.slaves.clear();view_.wkc=0;view_.expectedWkc=0;
+        view_.cycles=view_.missed=view_.errors=0;view_.actualCycleUs=view_.maxJitterUs=0;
+        previousCycle_={};invalidSince_={};invalidCycles_=0;
         view_.status="Disconnected";
         clearTrend();
     }

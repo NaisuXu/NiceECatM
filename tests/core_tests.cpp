@@ -178,6 +178,9 @@ int main() {
               "BOOT excludes CoE dictionary discovery and SDO access");
         check(backend->state(4,AlState::Init).ok,"Exit BOOT to INIT");
         check(!backend->readSdo(4,0x1000,0,4).ok&&!backend->writeSdo(4,0x8000,0x11,{1,2}).ok,"SDO eligibility follows the selected slave's INIT state");
+        check(backend->snapshot().cycles>0,"A stopped session retains its cycle count");
+        backend->close();
+        check(backend->snapshot().cycles==0,"Disconnect clears previous session counters before any rescan");
         check(backend->scan(connection).ok,"Restore process mapping after BOOT");
         check(backend->writeRegister(4,0x800,{1,2}).ok&&!backend->snapshot().mapped,"SM write invalidates mapping");
         check(!backend->state(0,AlState::Op).ok,"Invalid mapping prevents OP");

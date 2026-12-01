@@ -299,13 +299,20 @@ struct Controller::Impl {
             const bool inventory=!topologyPublished&&progress.total>0;
             Snapshot overview;
             if(inventory) {
-                overview=backend->snapshot();
+                // Mapping and cyclic statistics are published only for the
+                // prepared bus. Progress snapshots describe the topology.
+                auto transport=backend->snapshot();
+                overview.slaves=std::move(transport.slaves);
+                overview.connected=transport.connected;
+                overview.status=std::move(transport.status);
+                overview.driver=std::move(transport.driver);
                 topologyPublished=!overview.slaves.empty();
             }
             std::lock_guard<std::mutex> lock(mutex);
             if(first||inventory) {
                 overview.generation=generation;overview.completed=lastCompleted;
-                overview.result=lastResult;overview.busy=true;overview.mapped=false;
+                overview.result=lastResult;overview.busy=true;
+                if(!inventory)overview.driver=published.driver;
                 overview.connection=connection;overview.simulation=mode==ConnectionMode::Simulation;
                 overview.adapters=published.adapters;overview.logs=logs;
                 published=std::move(overview);scriptPublished=published;
@@ -451,14 +458,15 @@ struct Controller::Impl {
             if(current.running)return {false,"Stop cyclic exchange before scanning devices.",{}};
             if(mode==ConnectionMode::Programming&&scriptRunning.load())return {false,"Stop the script before a programming scan.",{}};
             if(mode==ConnectionMode::Programming&&(command.connection.redundant||command.connection.overlap))return {false,"Programming requires a single interface without PDO mapping.",{}};
-            ++generation;resetTiming();markBusy();
+            // Publish this generation together with its first scan snapshot.
+            ++generation;resetTiming();
             eeprom={};foe={};descriptionDirty=true;backend->clearTrend();
             clearTrendSelection();
             if(mode==ConnectionMode::Programming)return backend->scanProgramming(command.connection,eepromControl());
             return prepareScan(command.connection);
         case CommandKind::Disconnect:
             if(current.running) {auto stop=backend->stop();if(!stop.ok)log(stop);}
-            backend->close();clearTrendSelection();++generation;resetTiming();markBusy();
+            backend->close();clearTrendSelection();++generation;resetTiming();
             return {true,"Disconnected; queued commands from the previous connection are invalid.",{}};
         case CommandKind::ReadEeprom:case CommandKind::WriteEeprom:return eepromJob(command);
         case CommandKind::FoeUpload:case CommandKind::FoeDownload:return foeJob(command);

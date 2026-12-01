@@ -107,8 +107,7 @@ public:
                 readSdoDictionary(slave.position,{});
             }
         }
-        view_.connected=true;view_.mapped=true;view_.expectedWkc=6;view_.wkc=0;view_.cycles=0;
-        view_.actualCycleUs=0;view_.maxJitterUs=0;view_.missed=0;view_.errors=0;gain_=1000;
+        view_.connected=true;view_.mapped=true;view_.expectedWkc=6;gain_=1000;
         return success("Simulation scan complete: 5 slaves, PRE-OP, IN 6 B / OUT 20 B. No real hardware was accessed.");
     }
     Result setCycle(int cycleUs) override {
@@ -336,6 +335,7 @@ public:
     void clearTrend() override {trends_.clear();}
     void close() override {
         view_.connected=false;view_.mapped=false;view_.running=false;view_.slaves.clear();view_.wkc=0;view_.expectedWkc=0;registers_.clear();
+        view_.cycles=view_.missed=view_.errors=0;view_.actualCycleUs=view_.maxJitterUs=0;
         view_.foe={};view_.status="Disconnected";
         clearTrend();
     }
