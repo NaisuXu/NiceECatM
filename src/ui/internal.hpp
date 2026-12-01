@@ -21,7 +21,7 @@ struct Ui {
     updates::Checker* updater=nullptr;
     int selected=0, requestedSlave=0, regLength=2;
     int sdoType=13, sdoCapacity=256;
-    uint64_t seenCompletion=0, modeRequest=0;
+    uint64_t seenCompletion=0, modeRequest=0, cancelledScan=0;
     std::set<uint64_t> requests;
     std::filesystem::path preferences;
     std::string localError, requestedTab, activeTab="pdo";

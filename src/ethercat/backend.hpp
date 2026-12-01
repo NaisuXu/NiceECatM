@@ -3,14 +3,18 @@
 
 #pragma once
 #include "model/types.hpp"
+#include <functional>
 #include <memory>
 namespace niceecatm {
+// Called by SDO transport on the sole I/O thread. Services any due PDO cycle,
+// then returns the available wire time in microseconds, or zero to interrupt.
+using SdoCycleBudget = std::function<int()>;
 // Called exclusively by one I/O owner; no SOEM object crosses this boundary.
 class Backend {
 public:
     virtual ~Backend()=default;
     virtual Result adapters()=0;
-    virtual Result scan(const Connection&)=0;
+    virtual Result scan(const Connection&,const ScanControl& = {})=0;
     virtual Result scanProgramming(const Connection&,const EepromControl&) {return {false,"Programming scan is unavailable in this backend.",{}};}
     virtual Result readEeprom(int,size_t,const EepromControl&) {return {false,"EEPROM read is unavailable in this backend.",{}};}
     virtual Result writeEeprom(int,const std::vector<uint8_t>&,const EepromControl&) {return {false,"EEPROM programming is unavailable in this backend.",{}};}
@@ -21,12 +25,9 @@ public:
     virtual Result stop()=0;
     virtual Result readRegister(int slave, uint16_t offset, int length)=0;
     virtual Result writeRegister(int slave, uint16_t offset, const std::vector<uint8_t>&)=0;
-    virtual Result readSdo(int slave, uint16_t index, uint8_t sub, int capacity)=0;
-    virtual Result writeSdo(int slave, uint16_t index, uint8_t sub, const std::vector<uint8_t>&)=0;
-    virtual Result readSdoDictionary(int) {return {false,"Online SDO dictionary discovery is unavailable.",{}};}
-    // Each idle service call may query one PDO object's description.
-    virtual bool hasPendingPdoDescriptions() const {return false;}
-    virtual bool servicePdoDescriptions() {return false;}
+    virtual Result readSdo(int slave, uint16_t index, uint8_t sub, int capacity,const SdoCycleBudget& = {})=0;
+    virtual Result writeSdo(int slave, uint16_t index, uint8_t sub, const std::vector<uint8_t>&,const SdoCycleBudget& = {})=0;
+    virtual Result readSdoDictionary(int,const SdoCycleBudget& = {}) {return {false,"Online SDO dictionary discovery is unavailable.",{}};}
     virtual Result writeOutput(int slave, int offset, const std::vector<uint8_t>&)=0;
     virtual void cycle()=0;
     // Trend selection is applied by the I/O owner before the next cycle.

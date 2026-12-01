@@ -12,6 +12,7 @@
 #include "ethercat/backend.hpp"
 #include "ethercat/eeprom_job.hpp"
 #include "ethercat/foe_job.hpp"
+#include "ethercat/soem_mailbox_budget.h"
 #include "ethercat/bootstrap_session.hpp"
 #include "ethercat/pdo_layout.hpp"
 #include "ethercat/pdo_description_queue.hpp"
@@ -74,6 +75,24 @@ constexpr auto WkcFailureGrace=std::chrono::seconds(2);
 bool validCycle(int cycleUs) {
     return cycleUs==500||cycleUs==1000||cycleUs==2000||cycleUs==5000||cycleUs==10000||cycleUs==20000||cycleUs==50000||cycleUs==100000;
 }
+
+// The controller owns this context and runs both PDOs and mailbox work on
+// one thread. Leave SOEM's normal mailbox path active when cyclic I/O stops.
+class SdoWireBudget {
+    ecx_contextt& context_;
+    void* saved_;
+    niceecatm_mbx_budget budget_;
+public:
+    SdoWireBudget(ecx_contextt& context,const SdoCycleBudget& service)
+        : context_(context),saved_(context.userdata),budget_{&service,[](const void* owner) noexcept {
+            try {return (*static_cast<const SdoCycleBudget*>(owner))();}
+            catch(...) {return 0;} // Never unwind a C mailbox function with outstanding pool buffers.
+        },0} {
+        if(service)context_.userdata=&budget_;
+    }
+    ~SdoWireBudget(){context_.userdata=saved_;}
+    bool interrupted() const {return budget_.interrupted!=0;}
+};
 // A slave ESC has a 16-bit physical address space. Reserve both directions for
 // every configured slave plus room for mailbox-status and overlap receive tails.
 // This capacity is allocated BEFORE the SOEM mapper can write into the IOmap.
@@ -144,7 +163,6 @@ class SoemBackend final: public Backend {
     CyclicStatePoll stateMonitor_;
     std::vector<Result> diagnostics_;
     TrendAccumulator trends_;
-    std::map<int,PdoDescriptionQueue> pdoDescriptions_;
     std::unique_ptr<ec_ODlistt> pdoObjects_;
     std::unique_ptr<ec_OElistt> pdoObjectEntries_;
     struct MailboxConfig {
@@ -153,6 +171,23 @@ class SoemBackend final: public Backend {
     };
     std::set<int> bootstrapSlaves_;
     std::map<int,foe::BootstrapSession<MailboxConfig>> mailboxSessions_;
+
+    std::string sdoTargetIssue(int slave,const SdoCycleBudget& budget) {
+        if(view_.connection.mode==ConnectionMode::Programming)return "SDO access is unavailable in Programming mode.";
+        if(!validSlave(slave))return "Select a connected slave";
+        auto& native=context_->slavelist[slave];
+        if(!(native.mbx_proto&ECT_MBXPROT_COE))return "Slave does not declare CoE support";
+        if(view_.running) {
+            if(!budget)return "Cyclic SDO access requires the I/O owner scheduler.";
+            // cycle() already maintains confirmed per-slave AL states and
+            // expires stale observations. Avoid a blocking group AL poll.
+        } else {
+            if(!readActualState(slave))return "Cannot confirm target slave AL state for SDO access.";
+            updateSlaves();
+        }
+        if(!sdoAccessAllowed(native.state,nullptr,false))return "SDO requires confirmed PRE-OP, SAFE-OP or OP";
+        return {};
+    }
 
     bool readActualState(int slave) {
         auto& native=context_->slavelist[slave];ec_alstatust actual{};
@@ -447,41 +482,44 @@ class SoemBackend final: public Backend {
     void invalidateMapping() {
         view_.mapped=false;
         trends_.clear();
-        pdoDescriptions_.clear();
         for(auto& slave:view_.slaves) {
             slave.inputLayoutKnown=slave.outputLayoutKnown=false;slave.pdoEntries.clear();
             slave.pdoIssue="Process mapping invalid; scan again.";
         }
     }
     bool metadataScalar(int slave,uint16_t index,uint8_t sub,unsigned minimum,unsigned maximum,
-                        uint32_t& value,Clock::time_point deadline) {
-        if(Clock::now()>=deadline)return false;
-        const auto remaining=std::chrono::duration_cast<std::chrono::microseconds>(deadline-Clock::now()).count();
-        uint8_t bytes[4]{};int length=int(maximum);
-        if(ecx_SDOread(context_.get(),uint16(slave),index,sub,FALSE,&length,bytes,
-                       int(std::clamp<int64_t>(remaining,1,100000)))<=0||length<int(minimum)||length>int(maximum))return false;
-        value=0;for(int n=0;n<length;++n)value|=uint32_t(bytes[n])<<(8*n);
-        return true;
+                        uint32_t& value,const ScanControl& control) {
+        for(unsigned attempt=0;attempt<2;++attempt) {
+            if(control.canceled&&control.canceled())return false;
+            uint8_t bytes[4]{};int length=int(maximum);
+            if(ecx_SDOread(context_.get(),uint16(slave),index,sub,FALSE,&length,bytes,100000)>0) {
+                if(length<int(minimum)||length>int(maximum))return false;
+                value=0;for(int n=0;n<length;++n)value|=uint32_t(bytes[n])<<(8*n);
+                return true;
+            }
+            if(ecx_iserror(context_.get()))break;
+        }
+        return false;
     }
     bool coeEntries(int slave,bool input,const std::array<pdo_layout::SyncManager,8>& managers,
-                    std::vector<PdoEntry>& entries,std::string& issue,Clock::time_point deadline) {
+                    std::vector<PdoEntry>& entries,std::string& issue,const ScanControl& control) {
         std::vector<PdoEntry> candidate;
         for(size_t sm=0;sm<managers.size();++sm) {
             if(managers[sm].type!=(input?4u:3u))continue;
             uint32_t count=0;
-            if(!metadataScalar(slave,uint16_t(ECT_SDO_PDOASSIGN+sm),0,1,2,count,deadline)||count>255) {
+            if(!metadataScalar(slave,uint16_t(ECT_SDO_PDOASSIGN+sm),0,1,2,count,control)||count>255) {
                 issue="Current CoE PDO assignment could not be read.";return false;
             }
             for(unsigned n=1;n<=count;++n) {
                 uint32_t pdo=0,fields=0;
-                if(!metadataScalar(slave,uint16_t(ECT_SDO_PDOASSIGN+sm),uint8_t(n),2,2,pdo,deadline)||!pdo||
-                   !metadataScalar(slave,uint16_t(pdo),0,1,1,fields,deadline)) {
+                if(!metadataScalar(slave,uint16_t(ECT_SDO_PDOASSIGN+sm),uint8_t(n),2,2,pdo,control)||!pdo||
+                   !metadataScalar(slave,uint16_t(pdo),0,1,1,fields,control)) {
                     issue="Current CoE PDO assignment could not be read.";return false;
                 }
                 for(unsigned field=1;field<=fields;++field) {
                     uint32_t mapping=0;
                     if(candidate.size()>=pdo_layout::MaxEntries||
-                       !metadataScalar(slave,uint16_t(pdo),uint8_t(field),4,4,mapping,deadline)||!(mapping&0xff)) {
+                       !metadataScalar(slave,uint16_t(pdo),uint8_t(field),4,4,mapping,control)||!(mapping&0xff)) {
                         issue="Current CoE PDO entries could not be read.";return false;
                     }
                     PdoEntry entry;entry.input=input;entry.syncManager=int(sm);entry.pdoIndex=uint16_t(pdo);
@@ -494,11 +532,10 @@ class SoemBackend final: public Backend {
         if(!pdo_layout::validate(candidate,input,input?context_->slavelist[slave].Ibits:context_->slavelist[slave].Obits,managers,issue))return false;
         entries=std::move(candidate);return true;
     }
-    // Walk within the compiled SII cache and the shared description deadline,
-    // validating the complete category payload before reading its contents.
-    bool siiCategory(int slave,uint16_t category,std::vector<uint8_t>& bytes,Clock::time_point deadline) {
+    // Validate category lengths before walking the compiled SII cache.
+    bool siiCategory(int slave,uint16_t category,std::vector<uint8_t>& bytes,const ScanControl& control) {
         auto byte=[&](unsigned at,uint8_t& value) {
-            if(at>=EC_MAXEEPBUF-8||Clock::now()>=deadline)return false;
+            if(at>=EC_MAXEEPBUF-8||(control.canceled&&control.canceled()))return false;
             value=ecx_siigetbyte(context_.get(),uint16(slave),uint16(at));return true;
         };
         auto word=[&](unsigned at,unsigned& value) {
@@ -536,85 +573,110 @@ class SoemBackend final: public Backend {
                (uint32_t(error.AbortCode)!=0x06020000&&uint32_t(error.AbortCode)!=0x06090011))allMissing=false;
         }
         for(const auto& old:saved)ecx_pusherror(context_.get(),&old);
-        if(wkc<=0||!pdoObjectEntries_->Entries)
-            return {sawError&&allMissing?PdoDescriptionStatus::Missing:PdoDescriptionStatus::Failed,0,0,{}};
+        if(wkc<=0||!pdoObjectEntries_->Entries) {
+            if(!sawError)return {PdoDescriptionStatus::NoResponse,0,0,{}};
+            return {allMissing?PdoDescriptionStatus::Missing:PdoDescriptionStatus::Failed,0,0,{}};
+        }
         return {PdoDescriptionStatus::Available,pdoObjectEntries_->DataType[sub],
                 pdoObjectEntries_->BitLength[sub],pdoObjectEntries_->Name[sub]};
     }
-    bool advancePdoDescriptions(Slave& slave,PdoDescriptionQueue& queue) {
-        const bool changed=queue.step(slave.pdoEntries,[&](uint16_t index,uint8_t sub) {
-            return readPdoDescription(slave.position,index,sub);
-        });
-        if(!queue.pending()&&queue.unavailable()) {
+    void describeCoeNames(Slave& slave,const ScanControl& control) {
+        PdoDescriptionQueue queue(slave.pdoEntries);
+        const auto& dictionary=*slave.sdoDictionary;
+        while(queue.pending()) {
+            if(control.canceled&&control.canceled())return;
+            queue.step(slave.pdoEntries,[&](uint16_t index,uint8_t sub) {
+                // A dictionary read already contains the exact OE data needed
+                // for these fields. Some slaves omit PDO objects from the list
+                // but still answer a targeted entry-description request.
+                const auto object=std::lower_bound(dictionary.objects.begin(),dictionary.objects.end(),index,
+                    [](const SdoObject& obj,uint16_t key){return obj.index<key;});
+                if(object!=dictionary.objects.end()&&object->index==index) {
+                    const auto entry=std::lower_bound(object->entries.begin(),object->entries.end(),sub,
+                        [](const SdoEntry& item,uint8_t key){return item.subindex<key;});
+                    if(entry!=object->entries.end()&&entry->subindex==sub)
+                        return PdoDescription{PdoDescriptionStatus::Available,entry->dataType,entry->bitLength,sdoName(entry->names,false)};
+                }
+                return readPdoDescription(slave.position,index,sub);
+            });
+        }
+        if(queue.unavailable()) {
             auto message="Slave "+std::to_string(slave.position)+": CoE descriptions unavailable for "+
                 std::to_string(queue.unavailable())+" mapped object(s).";
             if(queue.stoppedAfterFailures())message+=" Stopped after three consecutive SDO Information request failures.";
             diagnostics_.push_back({true,std::move(message),{}});
         }
-        return changed;
     }
-    void describeCoeNames(Slave& slave,Clock::time_point deadline) {
-        if(!slave.sdoInfo)return;
-        PdoDescriptionQueue queue(slave.pdoEntries);
-        const auto reserve=std::chrono::microseconds(EC_TIMEOUTRXM+EC_TIMEOUTTXM+10000);
-        for(unsigned n=0;n<128&&queue.pending()&&slave.state==EC_STATE_PRE_OP&&deadline-Clock::now()>=reserve;++n)
-            advancePdoDescriptions(slave,queue);
-        if(queue.pending())pdoDescriptions_.emplace(slave.position,std::move(queue));
-    }
-    void discoverPdoEntries() {
-        if(!context_||!view_.mapped)return;
-        // Optional description requests must not consume or replace transport
-        // failures already recorded by the scan/map operation.
-        std::vector<ec_errort> saved;ec_errort error{};
-        while(ecx_poperror(context_.get(),&error))saved.push_back(error);
-        const auto overall=Clock::now()+std::chrono::seconds(6);
-        for(auto& slave:view_.slaves) {
-            slave.pdoEntries.clear();slave.pdoIssue.clear();
-            slave.inputLayoutKnown=slave.inputBits==0;slave.outputLayoutKnown=slave.outputBits==0;
-            if(Clock::now()>=overall){slave.pdoIssue="PDO description time budget exceeded.";continue;}
-            const auto deadline=std::min(overall,Clock::now()+std::chrono::milliseconds(2000));
-            const auto& native=context_->slavelist[slave.position];
-            std::array<pdo_layout::SyncManager,8> managers{};
-            for(size_t sm=0;sm<managers.size();++sm)managers[sm]={native.SMtype[sm],etohs(native.SM[sm].SMlength)};
-            const bool coe=(native.mbx_proto&ECT_MBXPROT_COE)!=0;
-            if(!coe&&(native.mbx_proto&ECT_MBXPROT_SOE)) {
-                slave.pdoIssue="Online SoE signal descriptions are not available.";continue;
-            }
-            const bool restorePdi=native.eep_pdi!=0;
-            std::vector<std::string> names;
-            if(!coe) {
+    void discoverPdoLayout(Slave& slave,const ScanControl& control) {
+        slave.pdoEntries.clear();slave.pdoIssue.clear();
+        slave.inputLayoutKnown=slave.inputBits==0;slave.outputLayoutKnown=slave.outputBits==0;
+        const auto& native=context_->slavelist[slave.position];
+        std::array<pdo_layout::SyncManager,8> managers{};
+        for(size_t sm=0;sm<managers.size();++sm)managers[sm]={native.SMtype[sm],etohs(native.SM[sm].SMlength)};
+        const bool coe=(native.mbx_proto&ECT_MBXPROT_COE)!=0;
+        if(!coe&&(native.mbx_proto&ECT_MBXPROT_SOE)) {
+            slave.pdoIssue="Online SoE signal descriptions are not available.";return;
+        }
+        const bool restorePdi=!coe&&native.eep_pdi!=0;
+        std::vector<std::string> names;
+        if(!coe) {
+            std::vector<uint8_t> bytes;
+            if(siiCategory(slave.position,ECT_SII_STRING,bytes,control))pdo_layout::strings(bytes,names);
+        }
+        for(const bool input:{false,true}) {
+            const unsigned bits=input?slave.inputBits:slave.outputBits;if(!bits)continue;
+            std::vector<PdoEntry> entries;std::string issue;bool valid=false;
+            if(coe)valid=coeEntries(slave.position,input,managers,entries,issue,control);
+            else {
                 std::vector<uint8_t> bytes;
-                if(siiCategory(slave.position,ECT_SII_STRING,bytes,deadline))pdo_layout::strings(bytes,names);
+                valid=siiCategory(slave.position,uint16_t(ECT_SII_PDO+(input?0:1)),bytes,control)&&
+                    pdo_layout::sii(bytes,input,names,entries,issue)&&pdo_layout::validate(entries,input,bits,managers,issue);
+                if(!valid&&issue.empty())issue="SII PDO descriptions could not be read.";
             }
-            for(const bool input:{false,true}) {
-                const unsigned bits=input?slave.inputBits:slave.outputBits;if(!bits)continue;
-                std::vector<PdoEntry> entries;std::string issue;bool valid=false;
-                if(coe)valid=coeEntries(slave.position,input,managers,entries,issue,deadline);
-                else {
-                    std::vector<uint8_t> bytes;
-                    valid=siiCategory(slave.position,uint16_t(ECT_SII_PDO+(input?0:1)),bytes,deadline)&&
-                        pdo_layout::sii(bytes,input,names,entries,issue)&&pdo_layout::validate(entries,input,bits,managers,issue);
-                    if(!valid&&issue.empty())issue="SII PDO descriptions could not be read.";
-                }
-                if(valid) {
-                    (input?slave.inputLayoutKnown:slave.outputLayoutKnown)=true;
-                    slave.pdoEntries.insert(slave.pdoEntries.end(),entries.begin(),entries.end());
-                } else {
-                    if(!slave.pdoIssue.empty())slave.pdoIssue+=" ";
-                    slave.pdoIssue+=std::string(input?"IN: ":"OUT: ")+issue;
-                }
+            if(valid) {
+                (input?slave.inputLayoutKnown:slave.outputLayoutKnown)=true;
+                slave.pdoEntries.insert(slave.pdoEntries.end(),entries.begin(),entries.end());
+            } else {
+                if(!slave.pdoIssue.empty())slave.pdoIssue+=" ";
+                slave.pdoIssue+=std::string(input?"IN: ":"OUT: ")+issue;
             }
-            if(coe)describeCoeNames(slave,deadline);
-            else if(restorePdi)ecx_eeprom2pdi(context_.get(),uint16(slave.position));
-            // Consume only optional description errors. Actual scan failures
-            // are restored below and remain visible in the normal event log.
+        }
+        if(restorePdi)ecx_eeprom2pdi(context_.get(),uint16(slave.position));
+    }
+    bool prepareSlaves(const ScanControl& control) {
+        const auto canceled=[&]{return control.canceled&&control.canceled();};
+        const int total=int(view_.slaves.size());
+        // Optional metadata must not consume diagnostics from mapping the bus.
+        ec_errort error{};
+        std::vector<ec_errort> saved;
+        while(ecx_poperror(context_.get(),&error))saved.push_back(error);
+        for(auto& slave:view_.slaves) {
+            const auto report=[&](ScanPhase phase) {
+                if(control.progress)control.progress({slave.position-1,total,slave.position,phase});
+            };
+            report(ScanPhase::PdoMapping);
+            if(canceled())break;
+            discoverPdoLayout(slave,control);
             while(ecx_poperror(context_.get(),&error)){}
+            if(canceled())break;
+            if((slave.mailboxProtocols&ECT_MBXPROT_COE)&&slave.sdoInfo) {
+                report(ScanPhase::SdoDictionary);
+                slave.sdoDictionary=sdo_discovery::read(context_.get(),uint16_t(slave.position),
+                    sdo_discovery::Limits::forScan(control.canceled));
+                if(canceled())break;
+                if(!slave.sdoDictionary->complete)
+                    diagnostics_.push_back({true,"Slave "+std::to_string(slave.position)+": "+slave.sdoDictionary->status,{}});
+                report(ScanPhase::PdoNames);
+                describeCoeNames(slave,control);
+            }
         }
         for(const auto& entry:saved)ecx_pusherror(context_.get(),&entry);
+        return !canceled();
     }
     bool validateMap(int mapperExtent) const {
         const auto& group=context_->grouplist[0];
         if(!pdo_layout::mappingComplete(mapperExtent,group.nsegments,EC_MAXBUF))return false;
+        if(size_t(mapperExtent)!=size_t(group.Obytes)+group.Ibytes+group.mbxstatuslength)return false;
         // LRW overlap receives a full frame after the outputs, not merely Ibytes.
         const size_t length=view_.connection.overlap?
             std::max(group.Obytes,group.Ibytes)+size_t(group.mbxstatuslength):
@@ -622,10 +684,16 @@ class SoemBackend final: public Backend {
         uint8* start=group.Obytes?group.outputs:group.inputs;
         const size_t tail=view_.connection.overlap && group.Obytes?group.Obytes:0;
         if(length && !inMap(start,length+tail))return false;
+        const auto fitsDirection=[&](const uint8* pointer,unsigned startBit,unsigned bits,const uint8* base,size_t size) {
+            if(!bits)return true;
+            if(startBit>7||!inMap(base,size)||!inMap(pointer,1))return false;
+            const size_t bytes=(size_t(bits)+startBit+7)/8;
+            return pointer>=base&&bytes<=size&&size_t(pointer-base)<=size-bytes;
+        };
         for(int s=1;s<=context_->slavecount;++s) {
             const auto& slave=context_->slavelist[s];
-            if(!inMap(slave.inputs,(size_t(slave.Ibits)+slave.Istartbit+7)/8) ||
-               !inMap(slave.outputs,(size_t(slave.Obits)+slave.Ostartbit+7)/8))return false;
+            if(!fitsDirection(slave.inputs,slave.Istartbit,slave.Ibits,group.inputs,group.Ibytes)||
+               !fitsDirection(slave.outputs,slave.Ostartbit,slave.Obits,group.outputs,group.Obytes))return false;
         }
         return true;
     }
@@ -729,7 +797,7 @@ public:
         }
         return done("Physical wired Ethernet interfaces enumerated: "+std::to_string(view_.adapters.size()));
     }
-    Result scan(const Connection& config) override {
+    Result scan(const Connection& config,const ScanControl& control) override {
         if(config.mode==ConnectionMode::Programming)return error("Use the dedicated Programming scan without PDO mapping.");
         if(view_.running)return error("Stop cyclic exchange before scanning");
         if(config.primary.empty())return error("Select a primary network interface");
@@ -745,6 +813,10 @@ public:
         if(!validCycle(config.cycleUs))
             return error("Target cycle must be 500, 1000, 2000, 5000, 10000, 20000, 50000 or 100000 us");
         close();view_.connection=config;view_.connection.mode=ConnectionMode::Hardware;view_.simulation=false;
+        const auto canceled=[&]{return control.canceled&&control.canceled();};
+        const auto cancelScan=[&]{close();return error("Scan cancelled.");};
+        if(control.progress)control.progress({0,0,0,ScanPhase::Detecting});
+        if(canceled())return cancelScan();
         adapters();
 #ifdef _WIN32
         if(!niceecatm_pcap_available())return error(view_.driver);
@@ -780,7 +852,9 @@ public:
             ecx_setupdatagram(&context_->port,&context_->port.txbuf2,EC_CMD_BRD,0,0,0,2,&zero);
             context_->port.txbuflength2=ETH_HEADERSIZE+EC_HEADERSIZE+EC_WKCSIZE+2;
         }
+        if(canceled())return cancelScan();
         const int found=ecx_config_init(context_.get());
+        if(canceled())return cancelScan();
         if(found<=0) {
             const char* reason="EC_ERROR: general configuration error";
             if(found==EC_NOFRAME)reason="EC_NOFRAME: no matching EtherCAT return frame was received";
@@ -796,7 +870,10 @@ public:
             close();return error(message);
         }
         view_.connected=true;
+        updateSlaves();
+        if(control.progress)control.progress({0,found,0,ScanPhase::PdoMapping});
         for(int s=1;s<=context_->slavecount;++s) {
+            if(canceled())return cancelScan();
             MailboxConfig config;std::string issue;
             if(readBootstrap(s,config,issue))bootstrapSlaves_.insert(s);
         }
@@ -804,6 +881,7 @@ public:
         context_->overlappedMode=config.overlap?TRUE:FALSE;
         io_.assign(MapCapacity,0);
         const int mapperExtent=ecx_config_map_group(context_.get(),io_.data(),0);
+        if(canceled())return cancelScan();
         view_.mapped=validateMap(mapperExtent);
         const bool unsupportedOverlap=config.overlap && context_->grouplist[0].blockLRW;
         if(unsupportedOverlap)view_.mapped=false;
@@ -823,8 +901,12 @@ public:
         // remain visible and prevent a successful scan result.
         const bool preOpConfirmed=applyState(0,EC_STATE_PRE_OP,false);
         ecx_readstate(context_.get());updateSlaves();
-        discoverPdoEntries();
-        if(!preOpConfirmed)return error(errors("Scan did not finish in PRE-OP; "+stateFailure(0)));
+        if(canceled())return cancelScan();
+        if(!preOpConfirmed) {
+            invalidateMapping();
+            return error(errors("Scan did not finish in PRE-OP; "+stateFailure(0)));
+        }
+        if(!prepareSlaves(control))return cancelScan();
         return done(errors("Scanned "+std::to_string(found)+" real EtherCAT slave(s); mapping prepared; cyclic exchange stopped"));
     }
     Result scanProgramming(const Connection& config,const EepromControl& control) override {
@@ -1107,52 +1189,41 @@ public:
         if(mapping) {view_.mapped=false;return done("ESC configuration written; process mapping invalidated. Scan again to rebuild");}
         return done("ESC register write acknowledged");
     }
-    Result readSdoDictionary(int slave) override {
-        if(view_.connection.mode==ConnectionMode::Programming)return error("SDO access is unavailable in Programming mode.");
-        if(!validSlave(slave))return error("Select a connected slave");
-        if(view_.running)return error("Stop cyclic exchange before reading the SDO dictionary.");
-        auto& native=context_->slavelist[slave];
-        ec_alstatust actual{};
-        if(ecx_FPRD(&context_->port,native.configadr,ECT_REG_ALSTAT,sizeof(actual),&actual,RegisterTimeoutUs)!=1)
-            return error("Cannot confirm the selected slave's AL state for dictionary discovery.");
-        native.state=etohs(actual.alstatus);native.ALstatuscode=etohs(actual.alstatuscode);updateSlaves();
-        if(!(native.mbx_proto&ECT_MBXPROT_COE))return error("Slave does not declare CoE support");
-        if(native.state!=EC_STATE_PRE_OP)return error("Online SDO dictionary discovery requires confirmed PRE-OP.");
-        if(!(native.CoEdetails&ECT_COEDET_SDOINFO))return error("Slave does not declare SDO Information support.");
+    Result readSdoDictionary(int slave,const SdoCycleBudget& budget) override {
+        const auto issue=sdoTargetIssue(slave,budget);
+        if(!issue.empty())return error(issue);
+        if(!(context_->slavelist[slave].CoEdetails&ECT_COEDET_SDOINFO))return error("Slave does not declare SDO Information support.");
+        SdoWireBudget wire(*context_,budget);
         const auto dictionary=sdo_discovery::read(context_.get(),uint16_t(slave));
-        if(!dictionary->complete&&dictionary->objects.empty()&&view_.slaves[size_t(slave-1)].sdoDictionary)
-            return error(dictionary->status);
-        view_.slaves[size_t(slave-1)].sdoDictionary=dictionary;
+        if(wire.interrupted())return error("Online SDO dictionary discovery interrupted.");
+        auto& cached=view_.slaves[size_t(slave-1)].sdoDictionary;
+        if(cached&&!sdo_discovery::canReplace(*cached,*dictionary))return error(dictionary->status);
+        cached=dictionary;
         return dictionary->complete?done(dictionary->status):error(dictionary->status);
     }
-    Result readSdo(int slave,uint16_t index,uint8_t sub,int capacity) override {
-        if(view_.connection.mode==ConnectionMode::Programming)return error("SDO access is unavailable in Programming mode.");
-        if(!validSlave(slave))return error("Select a connected slave");
-        if(view_.running)return error("Stop cyclic exchange before synchronous SDO access in this build");
+    Result readSdo(int slave,uint16_t index,uint8_t sub,int capacity,const SdoCycleBudget& budget) override {
         if(capacity<1 || capacity>65536)return error("SDO receive capacity must be 1..65536 bytes");
-        ecx_readstate(context_.get());updateSlaves();
-        if((context_->slavelist[slave].mbx_proto & ECT_MBXPROT_COE)==0)return error("Slave does not declare CoE support");
-        const auto actual=context_->slavelist[slave].state;
-        if(actual!=2 && actual!=4 && actual!=8)return error("SDO requires confirmed PRE-OP, SAFE-OP or OP");
+        const auto issue=sdoTargetIssue(slave,budget);
+        if(!issue.empty())return error(issue);
+        SdoWireBudget wire(*context_,budget);
         std::vector<uint8_t> data(size_t(capacity),0);int size=capacity;
         if(ecx_SDOread(context_.get(),uint16(slave),index,sub,FALSE,&size,data.data(),ServiceTimeoutUs)<=0)
-            return error(errors("SDO read failed or timed out"));
+            return error(errors(wire.interrupted()?"Cyclic SDO read interrupted":"SDO read failed or timed out"));
         if(size<0 || size>capacity)return error("SDO response length exceeds the requested buffer");
         data.resize(size_t(size));view_.status="SDO read completed: "+numberHex(index)+":"+numberHex(sub,2);
         return {true,view_.status,std::move(data)};
     }
-    Result writeSdo(int slave,uint16_t index,uint8_t sub,const std::vector<uint8_t>& data) override {
-        if(view_.connection.mode==ConnectionMode::Programming)return error("SDO access is unavailable in Programming mode.");
-        if(!validSlave(slave))return error("Select a connected slave");
-        if(view_.running)return error("Stop cyclic exchange before synchronous SDO access in this build");
+    Result writeSdo(int slave,uint16_t index,uint8_t sub,const std::vector<uint8_t>& data,const SdoCycleBudget& budget) override {
         if(data.empty() || data.size()>65536)return error("SDO write must contain 1..65536 bytes");
-        ecx_readstate(context_.get());updateSlaves();
-        if((context_->slavelist[slave].mbx_proto & ECT_MBXPROT_COE)==0)return error("Slave does not declare CoE support");
-        const auto actual=context_->slavelist[slave].state;
-        if(actual!=2 && actual!=4 && actual!=8)return error("SDO requires confirmed PRE-OP, SAFE-OP or OP");
-        if((index>=0x1600 && index<=0x1bff)||(index>=0x1c00 && index<=0x1c2f))invalidateMapping();
+        const auto issue=sdoTargetIssue(slave,budget);
+        if(!issue.empty())return error(issue);
+        if(isSdoMappingIndex(index)) {
+            if(view_.running)return error("Stop cyclic I/O before changing the PDO mapping.");
+            invalidateMapping();
+        }
+        SdoWireBudget wire(*context_,budget);
         if(ecx_SDOwrite(context_.get(),uint16(slave),index,sub,FALSE,int(data.size()),const_cast<uint8_t*>(data.data()),ServiceTimeoutUs)<=0)
-            return error(errors("SDO write failed or timed out; actual write result may be unknown"));
+            return error(errors(wire.interrupted()?"Cyclic SDO write interrupted; actual write result may be unknown":"SDO write failed or timed out; actual write result may be unknown"));
         return done(view_.mapped?"SDO write acknowledged":"SDO mapping object written; scan again to rebuild process mapping");
     }
     Result writeOutput(int slave,int offset,const std::vector<uint8_t>& data) override {
@@ -1231,20 +1302,6 @@ public:
             view_.status="Process data failed continuously for 2 s; exchange stopped. Inspect state and explicitly restart";
         }
     }
-    bool hasPendingPdoDescriptions() const override {
-        if(!initialized_||!view_.connected||!view_.mapped||view_.running||
-           view_.connection.mode!=ConnectionMode::Hardware||pdoDescriptions_.empty())return false;
-        return std::all_of(view_.slaves.begin(),view_.slaves.end(),
-                           [](const Slave& slave){return slave.state==EC_STATE_PRE_OP;});
-    }
-    bool servicePdoDescriptions() override {
-        if(!hasPendingPdoDescriptions())return false;
-        auto pending=pdoDescriptions_.begin();
-        auto& slave=view_.slaves[size_t(pending->first-1)];
-        const bool changed=advancePdoDescriptions(slave,pending->second);
-        if(!pending->second.pending())pdoDescriptions_.erase(pending);
-        return changed;
-    }
     void sampleTrend() override {
         const bool valid=view_.expectedWkc?view_.wkc>=view_.expectedWkc:view_.wkc>=0;
         trends_.observe(view_.slaves,view_.connection.cycleUs,valid);
@@ -1272,7 +1329,7 @@ public:
 #endif
         }
         initialized_=false;context_.reset();redundant_.reset();io_.clear();requested_.clear();
-        pdoDescriptions_.clear();pdoObjects_.reset();pdoObjectEntries_.reset();
+        pdoObjects_.reset();pdoObjectEntries_.reset();
         bootstrapSlaves_.clear();mailboxSessions_.clear();
         stateMonitor_.reset();statePoll_={};diagnostics_.clear();
         view_.connected=false;view_.mapped=false;view_.running=false;view_.slaves.clear();view_.wkc=0;view_.expectedWkc=0;invalidSince_={};invalidCycles_=0;

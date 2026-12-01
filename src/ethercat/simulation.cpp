@@ -43,12 +43,18 @@ public:
         view_.adapters={{"sim-primary","Simulated adapter A"},{"sim-secondary","Simulated adapter B"}};
         return success("Two simulated adapters available.");
     }
-    Result scan(const Connection& connection) override {
+    Result scan(const Connection& connection,const ScanControl& control) override {
         close();view_.connection=connection;view_.connection.mode=ConnectionMode::Simulation;
         if(connection.redundant&&(connection.primary.empty()||connection.secondary.empty()||connection.primary==connection.secondary))return failure("Redundancy requires two different adapters.");
         if(!validCycle(connection.cycleUs))return failure("Unsupported target cycle.");
         const std::array<const char*,5> names={"EK1100","EL1008","EL2008","EL3062","DEMO-PDO"};
+        const auto report=[&](int completed,int slave,ScanPhase phase) {
+            if(control.progress)control.progress({completed,int(names.size()),slave,phase});
+            return control.canceled&&control.canceled();
+        };
+        const auto cancelScan=[&]{close();return failure("Scan cancelled.");};
         for(int i=1;i<=5;++i) {
+            if(control.canceled&&control.canceled())return cancelScan();
             Slave slave;slave.position=i;slave.name=names[i-1];slave.address=uint16_t(0x1000+i);
             slave.vendor=i==5?0xEC01:2;slave.product=uint32_t(i*1000);slave.revision=1;slave.serial=uint32_t(20261100+i);
             slave.state=slave.requested=2;slave.dc=i>=4;slave.mailboxProtocols=i==4?0x003e:0;
@@ -93,6 +99,13 @@ public:
             auto& registers=registers_[i];registers.fill(0);registers[0]=0x11;registers[1]=0x01;
             registers[0x10]=uint8_t(slave.address);registers[0x11]=uint8_t(slave.address>>8);
             registers[0x120]=registers[0x130]=2;
+        }
+        for(const auto& slave:view_.slaves) {
+            if(report(slave.position-1,slave.position,ScanPhase::PdoMapping))return cancelScan();
+            if(slave.sdoInfo) {
+                if(report(slave.position-1,slave.position,ScanPhase::SdoDictionary))return cancelScan();
+                readSdoDictionary(slave.position,{});
+            }
         }
         view_.connected=true;view_.mapped=true;view_.expectedWkc=6;view_.wkc=0;view_.cycles=0;
         view_.actualCycleUs=0;view_.maxJitterUs=0;view_.missed=0;view_.errors=0;gain_=1000;
@@ -173,11 +186,10 @@ public:
         auto& regs=registers_[position];std::copy(bytes.begin(),bytes.end(),regs.begin()+offset);view_.mapped=false;
         return success("Simulated SM write complete; mapping invalidated. Rescan before process exchange.");
     }
-    Result readSdoDictionary(int position) override {
-        if(!serviceAllowed())return failure("Stop cyclic exchange before reading the SDO dictionary.");
+    Result readSdoDictionary(int position,const SdoCycleBudget&) override {
         auto* slave=find(position);if(!slave)return failure("Slave does not exist.");
         if(!(slave->mailboxProtocols&4))return failure("Slave does not declare CoE support.");
-        if(slave->state!=2)return failure("Online SDO dictionary discovery requires confirmed PRE-OP.");
+        if(!sdoAccessAllowed(slave->state,nullptr,false))return failure("SDO access requires PRE-OP, SAFE-OP or OP.");
         if(!slave->sdoInfo)return failure("Slave does not declare SDO Information support.");
         auto dictionary=std::make_shared<SdoDictionary>();
         const auto add=[&](uint16_t index,const char* name,uint8_t code) -> SdoObject& {
@@ -200,11 +212,11 @@ public:
         slave->sdoDictionary=std::move(dictionary);
         return success(slave->sdoDictionary->status);
     }
-    Result readSdo(int position,uint16_t index,uint8_t sub,int capacity) override {
-        if(!serviceAllowed())return failure("Stop cyclic exchange before synchronous SDO access.");
+    Result readSdo(int position,uint16_t index,uint8_t sub,int capacity,const SdoCycleBudget&) override {
+        if(!view_.connected)return failure("Scan devices first.");
         auto* s=find(position);if(!s)return failure("Slave does not exist.");
         if(!(s->mailboxProtocols&4))return failure("Slave does not declare CoE support.");
-        if(!mailboxAllowed(*s))return failure("SDO access requires PRE-OP, SAFE-OP or OP.");
+        if(!sdoAccessAllowed(s->state,nullptr,false))return failure("SDO access requires PRE-OP, SAFE-OP or OP.");
         if(capacity<1||capacity>1024*1024)return failure("SDO capacity must be 1–1048576 bytes.");
         std::vector<uint8_t> data;
         if(index==0x1000&&sub==0)data={0x89,0x13,0,0};
@@ -216,11 +228,11 @@ public:
         if(size_t(capacity)<data.size())return failure("SDO response exceeds receive capacity.");
         return success("Simulated SDO read complete.",std::move(data));
     }
-    Result writeSdo(int position,uint16_t index,uint8_t sub,const std::vector<uint8_t>& data) override {
-        if(!serviceAllowed())return failure("Stop cyclic exchange before synchronous SDO access.");
+    Result writeSdo(int position,uint16_t index,uint8_t sub,const std::vector<uint8_t>& data,const SdoCycleBudget&) override {
+        if(!view_.connected)return failure("Scan devices first.");
         auto* s=find(position);if(!s)return failure("Slave does not exist.");
         if(!(s->mailboxProtocols&4))return failure("Slave does not declare CoE support.");
-        if(!mailboxAllowed(*s))return failure("SDO access requires PRE-OP, SAFE-OP or OP.");
+        if(!sdoAccessAllowed(s->state,nullptr,true))return failure("SDO access requires PRE-OP, SAFE-OP or OP.");
         if(index==0x1000||index==0x1008||index==0x1018)return failure("SDO Abort 0x06010002: object is read-only (simulation).");
         if(index!=0x8000||sub!=0x11)return failure("SDO Abort 0x06020000: object does not exist (simulation).");
         if(data.size()!=2)return failure("SDO Abort 0x06070010: data type length mismatch (simulation).");

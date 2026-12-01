@@ -213,12 +213,21 @@ void sidebar(Controller& c,const Snapshot& s) {
     textAt(12,235+offset,programming?tr("Single port · INIT · no PDO mapping","单网口 · INIT · 不进行 PDO 映射"):duplicate?tr("Choose two different interfaces","选择两个不同的网卡"):ui.config.redundant?tr("A -> same slave chain -> B","A -> 同一从站链 -> B"):tr("Single interface - no redundant path","单网口 - 无冗余路径"),duplicate?ImVec4{.94f,.55f,.55f,1}:sideMuted,fonts.small,9);
     ImGui::SetCursorPos({12,255+offset});
     ImGui::PushStyleColor(ImGuiCol_Text,{.57f,.84f,.86f,1});ImGui::PushStyleColor(ImGuiCol_Button,{.125f,.24f,.31f,1});
-    ImGui::BeginDisabled(blocked(s)||s.running||(programming&&scriptRunning()));
-    if(ImGui::Button(label(programming?"Scan for programming":"Scan devices",programming?"扫描可编程从站":"扫描设备","scan").c_str(),{-1,28}))command(c,s,CommandKind::Scan);
-    ImGui::EndDisabled();ImGui::PopStyleColor(2);ImGui::SetCursorPos({12,290+offset});
+    if(s.scan.phase!=ScanPhase::Idle) {
+        const bool cancelling=ui.cancelledScan==s.scan.request;
+        ImGui::BeginDisabled(cancelling);
+        if(ImGui::Button(label(cancelling?"Cancelling…":"Cancel scan",cancelling?"正在取消…":"取消扫描","cancel-scan").c_str(),{-1,28})
+           &&c.cancel(s.scan.request))ui.cancelledScan=s.scan.request;
+        ImGui::EndDisabled();
+    } else {
+        ImGui::BeginDisabled(blocked(s)||s.running||(programming&&scriptRunning()));
+        if(ImGui::Button(label(programming?"Scan for programming":"Scan devices",programming?"扫描可编程从站":"扫描设备","scan").c_str(),{-1,28}))command(c,s,CommandKind::Scan);
+        ImGui::EndDisabled();
+    }
+    ImGui::PopStyleColor(2);ImGui::SetCursorPos({12,290+offset});
     ImGui::BeginDisabled(blocked(s)||s.connected);
     if(iconButton("refresh-adapters",Icon::Scan,tr("Refresh interfaces","刷新网卡"),{25,20}))command(c,s,CommandKind::RefreshAdapters);
-    ImGui::EndDisabled();ImGui::SameLine(43);ImGui::BeginDisabled(!s.connected);
+    ImGui::EndDisabled();ImGui::SameLine(43);ImGui::BeginDisabled(!s.connected&&s.scan.phase==ScanPhase::Idle);
     if(ImGui::Button(label("Disconnect","断开连接","disconnect").c_str(),{-1,20})) {
         if(scriptRunning())stopScript();
         command(c,s,CommandKind::Disconnect);
@@ -296,9 +305,13 @@ void stateToolbar(Controller& c,const Snapshot& s) {
     const float stateWidths[]={compact?44.f:52.f,compact?40.f:48.f,compact?57.f:66.f,compact?65.f:72.f,compact?36.f:44.f};
     for(int i=0;i<5;++i) {
         ImGui::SetCursorPos({x,rowY});const auto state=states[i];const auto raw=static_cast<uint16_t>(state);
+        const bool needsMapping=state==AlState::SafeOp||state==AlState::Op;
+        ImGui::BeginDisabled(needsMapping&&!s.mapped);
         if(tintButton(stateName(raw),{stateWidths[i],28},actual==raw,stateColor(raw))) {
             Command cmd;cmd.kind=CommandKind::State;cmd.slave=ui.allStates?0:ui.selected;cmd.state=state;send(c,s,std::move(cmd));
         }
+        ImGui::EndDisabled();
+        if(needsMapping&&s.connected&&!s.mapped)tooltip("A valid process mapping is required for cyclic I/O.","周期 I/O 需要有效的过程数据映射。");
         if(state==AlState::Boot)tooltip("Enter BOOT through INIT using the slave's bootstrap mailbox. FoE file transfer is available in BOOT.","通过 INIT 配置从站的 Bootstrap Mailbox 后进入 BOOT，可用于 FoE 文件传输。");
         x+=stateWidths[i]+3;
     }

@@ -103,8 +103,29 @@ int main() {
             check(sdoName({{0x409,"English only"}},true)=="English only","SDO English-only names remain usable in Chinese");
             slave.esiSdoDictionary.reset();slave.sdoDictionary.reset();check(mergedSdoObjects(slave).empty(),"Missing dictionaries do not invent standard objects");
         }
+        {
+            SdoEntry entry;entry.accessKnown=true;
+            const uint16_t states[]={2,4,8};
+            for(unsigned bit=0;bit<6;++bit) {
+                entry.access=uint16_t(1u<<bit);
+                for(unsigned state=0;state<3;++state) {
+                    check(sdoAccessAllowed(states[state],&entry,false)==(bit==state),"READ access is resolved for the actual AL state");
+                    check(sdoAccessAllowed(states[state],&entry,true)==(bit==state+3),"WRITE access is resolved for the actual AL state");
+                }
+            }
+            entry.access=0;
+            check(!sdoAccessAllowed(8,&entry,false)&&!sdoAccessAllowed(8,&entry,true),"An explicit no-access entry remains blocked");
+            entry.accessKnown=false;
+            check(sdoAccessAllowed(8,&entry,false)&&sdoAccessAllowed(8,nullptr,true),"Unknown access rights are validated by the slave");
+            for(const uint16_t state:{0,1,3,0x12,0x14,0x18})
+                check(!sdoAccessAllowed(state,nullptr,false)&&!sdoAccessAllowed(state,nullptr,true),"SDO requires a confirmed normal mailbox state");
+        }
         auto backend=makeSimulation();Connection connection;connection.primary="sim-primary";
         check(backend->scan(connection).ok,"Simulation scans");
+        const auto prepared=backend->snapshot();
+        check(prepared.slaves[3].sdoDictionary&&prepared.slaves[3].sdoDictionary->complete,
+              "Scan returns with the supported online dictionary already loaded");
+        check(!prepared.slaves[4].sdoDictionary&&prepared.mapped,"Missing dictionary support permits a prepared bus");
         for(const int cycle: {5000,20000,50000,100000}) {
             auto extended=makeSimulation();Connection extendedConnection;extendedConnection.primary="sim-primary";extendedConnection.cycleUs=cycle;
             check(extended->scan(extendedConnection).ok,"Extended target cycle accepted by simulation");
@@ -130,17 +151,34 @@ int main() {
         check(!backend->writeSdo(4,0x1008,0,{1}).ok,"Read-only SDO rejected");
         check(backend->writeSdo(4,0x8000,0x11,{0xe2,4}).ok&&backend->readSdo(4,0x8000,0x11,2).data==std::vector<uint8_t>({0xe2,4}),"SDO direct write / readback");
         check(backend->state(0,AlState::SafeOp).ok&&backend->snapshot().running,"SAFE-OP starts cyclic exchange automatically");
+        check(backend->writeSdo(4,0x8000,0x11,{1,2}).ok&&backend->readSdo(4,0x8000,0x11,2).data==std::vector<uint8_t>({1,2}),
+              "A SAFE-OP CoE slave can accept a writable parameter during cyclic I/O");
+        check(backend->snapshot().running&&backend->snapshot().slaves[3].state==4,"SDO preserves SAFE-OP and cyclic exchange");
         check(backend->stop().ok&& !backend->snapshot().running,"Lowering from SAFE-OP can stop cyclic exchange");
         check(backend->state(0,AlState::PreOp).ok,"Return to PRE-OP before explicit start check");
         check(!backend->start().ok,"PRE-OP cannot start process exchange");
         check(backend->state(0,AlState::Op).ok&&backend->snapshot().running,"OP begins cyclic exchange");
         backend->cycle();check(backend->snapshot().wkc==6&&backend->snapshot().slaves[4].outputs==out,"Input receive does not change output bytes");
-        check(!backend->readSdo(4,0x1000,0,4).ok,"Synchronous SDO blocked during cycles");
-        check(!backend->readSdoDictionary(4).ok&&backend->snapshot().slaves[3].sdoDictionary==dictionary,"Running cycles reject discovery and retain cached descriptions");
+        check(backend->readSdo(4,0x1000,0,4).ok,"CoE SDO read in OP");
+        check(backend->writeSdo(4,0x8000,0x11,{3,4}).ok&&backend->readSdo(4,0x8000,0x11,2).data==std::vector<uint8_t>({3,4}),
+              "CoE SDO write and readback in OP");
+        const auto deniedWrite=backend->writeSdo(4,0x1008,0,{1});
+        check(!deniedWrite.ok&&deniedWrite.message.find("0x06010002")!=std::string::npos,"OP write to read-only object returns its SDO abort");
+        check(!backend->readSdo(5,0x1000,0,4).ok,"OP alone does not enable SDO on a slave without CoE");
+        check(backend->snapshot().running&&backend->snapshot().slaves[3].state==8,"SDO success and abort preserve OP");
+        check(backend->readSdoDictionary(4).ok&&backend->snapshot().slaves[3].sdoDictionary->complete&&backend->snapshot().running,
+              "OP dictionary refresh keeps cyclic exchange active");
         check(!backend->readRegister(1,0x130,2).ok,"Synchronous ESC read blocked during cycles");
         check(backend->stop().ok&&backend->snapshot().slaves[4].state==4,"Stop demotes OP to SAFE-OP");
-        check(!backend->readSdoDictionary(4).ok,"Stopped SAFE-OP does not implicitly change state for discovery");
+        check(backend->readSdoDictionary(4).ok&&backend->snapshot().slaves[3].state==4&&!backend->snapshot().running,
+              "Stopped SAFE-OP permits dictionary discovery in place");
         check(backend->state(0,AlState::PreOp).ok,"Return to PRE-OP");
+        check(backend->state(4,AlState::Boot).ok,"Simulated CoE slave enters BOOT");
+        check(!backend->readSdoDictionary(4).ok&&!backend->readSdo(4,0x1000,0,4).ok&&!backend->writeSdo(4,0x8000,0x11,{1,2}).ok,
+              "BOOT excludes CoE dictionary discovery and SDO access");
+        check(backend->state(4,AlState::Init).ok,"Exit BOOT to INIT");
+        check(!backend->readSdo(4,0x1000,0,4).ok&&!backend->writeSdo(4,0x8000,0x11,{1,2}).ok,"SDO eligibility follows the selected slave's INIT state");
+        check(backend->scan(connection).ok,"Restore process mapping after BOOT");
         check(backend->writeRegister(4,0x800,{1,2}).ok&&!backend->snapshot().mapped,"SM write invalidates mapping");
         check(!backend->state(0,AlState::Op).ok,"Invalid mapping prevents OP");
         backend->close();check(!backend->snapshot().connected&&backend->snapshot().slaves.empty(),"Disconnect clears device snapshots");

@@ -107,7 +107,10 @@ struct Runtime::Impl {
         std::unique_lock<std::mutex> lock(mutex);
         state=Status::Waiting;
         const auto ready=[this,id]{return stopRequested.load()||pending.find(id)!=pending.end();};
-        condition.wait_for(lock,std::chrono::milliseconds(options.hostTimeoutMs),ready);
+        // Each discovery request has its own timeout. A healthy multi-slave
+        // scan may legitimately exceed the timeout for one host command.
+        if(request.kind==RequestKind::Scan)condition.wait(lock,ready);
+        else condition.wait_for(lock,std::chrono::milliseconds(options.hostTimeoutMs),ready);
         if(stopRequested.load())return {false,"Script stopped while waiting for host.",{}};
         const auto found=pending.find(id);
         if(found==pending.end()) { state=Status::Running;return {false,"Host request timed out.",{}}; }

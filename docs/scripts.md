@@ -36,7 +36,7 @@ Bus operations wait for their host result before returning. They raise a Lua err
 | `ecat.adapters()` | Enumerates physical wired interfaces, returning `name` and `description`; does not switch modes, open a bus or scan slaves |
 | `ecat.current()` | Gets a handle using the current workbench connection settings |
 | `ecat.open(options)` | Gets a handle with explicit connection-setting overrides |
-| `bus:scan()` | Configures/maps slaves, leaves PRE-OP, returns an array of `position`, `name`, `state`, `dc` |
+| `bus:scan()` | Waits for all slaves to finish PDO and dictionary preparation in PRE-OP, then returns an array of `position`, `name`, `state`, `dc` |
 | `bus:disconnect()` | Closes the current bus connection |
 | `bus:state(target, state)` | Requests INIT, PRE-OP, SAFE-OP or OP for `"all"` or a numeric slave position; SAFE-OP/OP start cycles |
 | `bus:start()` | Starts cyclic exchange in SAFE-OP/OP |
@@ -69,7 +69,7 @@ for _, signal in ipairs(bus:signals(1)) do
 end
 ```
 
-Connection generation protects queued commands from obsolete contexts. Lua handles themselves are not generation-bound addresses. Discover and bind signals again after scanning or a mapping change. Synchronous ESC/SDO calls require cyclic exchange to be stopped. Writes always obey the normal state, direction, mapping and range checks; no write-enable switch is required.
+Connection generation protects queued commands from obsolete contexts. Lua handles themselves are not generation-bound addresses. Discover and bind signals again after scanning or a mapping change. Lua can read and write CoE SDOs during cyclic exchange when the target object permits access in the current AL state. Synchronous ESC register calls require stopped cyclic exchange. Writes always obey the normal state, direction, mapping and range checks; no write-enable switch is required.
 
 ## Timers and cycle callbacks
 

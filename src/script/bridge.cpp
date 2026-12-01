@@ -10,6 +10,7 @@
 
 namespace niceecatm::script {
 namespace {
+constexpr char scanInProgress[]="Wait for the bus scan to finish.";
 const PdoEntry* findSignal(const Slave& slave,const std::string& name,bool& ambiguous) {
     const PdoEntry* found=nullptr;
     ambiguous=false;
@@ -85,7 +86,7 @@ uint64_t Bridge::submit(const ScriptRequest& request,std::string* error) {
         return request.signal.empty()?writeSignal(request.slave,request.index,request.subindex,request.value,false,error):writeSignal(request.slave,request.signal,request.value,false,error);
     }
     const auto id=submit(std::move(command));
-    if(!id)return fail("Command queue is full.");
+    if(!id)return fail(controller_.snapshot().scan.request?scanInProgress:"Command queue is full.");
     if(error)error->clear();
     return id;
 }
@@ -137,6 +138,7 @@ Result Bridge::readSignalResult(int slavePosition,const std::string& name) const
 SignalInfo Bridge::readSignal(int slavePosition,const std::string& name) const {
     SignalInfo info;info.slave=slavePosition;info.name=name;
     const auto snapshot=controller_.snapshot();
+    if(snapshot.scan.request){info.error=scanInProgress;return info;}
     const auto* slave=findSlave(snapshot,slavePosition);
     if(!slave) {info.error="Signal target slave is not connected.";return info;}
     if((slave->state&15)==3){info.error="PDO signals are unavailable in BOOT.";return info;}
@@ -161,6 +163,7 @@ SignalInfo Bridge::readSignal(int slavePosition,const std::string& name) const {
 SignalInfo Bridge::readSignal(int slavePosition,uint16_t index,uint8_t subindex) const {
     SignalInfo info;info.slave=slavePosition;info.bitLength=0;
     const auto snapshot=controller_.snapshot();const auto* slave=findSlave(snapshot,slavePosition);
+    if(snapshot.scan.request){info.error=scanInProgress;return info;}
     if(!slave){info.error="Signal target slave is not connected.";return info;}
     if((slave->state&15)==3){info.error="PDO signals are unavailable in BOOT.";return info;}
     bool ambiguous=false;const auto* entry=findSignal(*slave,index,subindex,ambiguous);
@@ -177,6 +180,7 @@ uint64_t Bridge::writeSignal(int slavePosition,const std::string& name,const std
                              bool hex,std::string* error) {
     auto fail=[&](const std::string& text)->uint64_t {if(error)*error=text;return 0;};
     const auto snapshot=controller_.snapshot();
+    if(snapshot.scan.request)return fail(scanInProgress);
     const auto* slave=findSlave(snapshot,slavePosition);
     if(!slave)return fail("Signal target slave is not connected.");
     bool ambiguous=false;
@@ -203,6 +207,7 @@ uint64_t Bridge::writeSignal(int slavePosition,uint16_t index,uint8_t subindex,c
                              bool hex,std::string* error) {
     auto fail=[&](const std::string& text)->uint64_t {if(error)*error=text;return 0;};
     const auto snapshot=controller_.snapshot();const auto* slave=findSlave(snapshot,slavePosition);
+    if(snapshot.scan.request)return fail(scanInProgress);
     if(!slave)return fail("Signal target slave is not connected.");
     bool ambiguous=false;const auto* entry=findSignal(*slave,index,subindex,ambiguous);
     if(!entry)return fail(ambiguous?"PDO index/subindex is ambiguous.":"PDO index/subindex was not found.");

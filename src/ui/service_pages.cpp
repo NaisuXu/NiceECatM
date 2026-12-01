@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <iomanip>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -116,7 +115,6 @@ struct SdoDictionaryView {
     std::shared_ptr<const SdoDictionary> online,esi;
     std::vector<SdoObject> objects;
     std::vector<Row> rows;
-    std::set<int> attempted;
     Controller* controller=nullptr;
     std::map<int,Pending> pending;
     std::map<int,std::string> errors;
@@ -173,9 +171,19 @@ struct SdoDictionaryView {
         dirty=false;
     }
     void request(Controller& controller,const Snapshot& s,int position) {
-        attempted.insert(position);Command command;command.kind=CommandKind::ReadSdoDictionary;command.slave=position;
+        Command command;command.kind=CommandKind::ReadSdoDictionary;command.slave=position;
         const auto previous=latestTicket();send(controller,s,std::move(command));
         if(latestTicket()!=previous){pending[position]={latestTicket(),online,std::chrono::steady_clock::now()};errors.erase(position);}
+        else errors[position]=ui.localError;
+    }
+    const SdoEntry* findEntry(uint16_t index,uint8_t subindex) const {
+        const auto object=std::lower_bound(objects.begin(),objects.end(),index,
+            [](const SdoObject& obj,uint16_t key){return obj.index<key;});
+        if(object==objects.end()||object->index!=index)return nullptr;
+        const auto& entries=object->entries;
+        const auto entry=std::lower_bound(entries.begin(),entries.end(),subindex,
+            [](const SdoEntry& item,uint8_t key){return item.subindex<key;});
+        return entry!=entries.end()&&entry->subindex==subindex?&*entry:nullptr;
     }
 };
 SdoDictionaryView sdoDictionaryView;
@@ -335,11 +343,11 @@ void registersPage(Controller& c,const Snapshot& s) {
 
 void sdoPage(Controller& c,const Snapshot& s) {
     sdoRead.controller=&c;sdoRead.observe(s);const auto* d=selected(s);
-    const auto state=d?d->state&0xf:0;const bool coe=d&&(d->mailboxProtocols&4);
+    const auto state=d?d->state:0;const bool coe=d&&(d->mailboxProtocols&4);
     sdoDictionaryView.observe(c,s,d);
-    const bool dictionaryEnabled=coe&&d->sdoInfo&&s.connected&&!blocked(s)&&!s.running&&d->state==2;
-    if(dictionaryEnabled&&!scriptRunning()&&!d->sdoDictionary&&!sdoDictionaryView.attempted.count(d->position))sdoDictionaryView.request(c,s,d->position);
-    const bool enabled=coe&&s.connected&&!blocked(s)&&!s.running&&(state==2||state==4||state==8);
+    const bool dictionaryState=sdoAccessAllowed(state,nullptr,false);
+    const bool dictionaryEnabled=coe&&d->sdoInfo&&s.connected&&dictionaryState&&!blocked(s);
+    const bool enabled=coe&&s.connected&&!blocked(s);
     ImGui::BeginChild("sdo-page",{0,0},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar);
     const float height=std::max(1.0f,ImGui::GetContentRegionAvail().y-2);
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(0,0));
@@ -350,7 +358,7 @@ void sdoPage(Controller& c,const Snapshot& s) {
         const float refreshWidth=ImGui::CalcTextSize(tr("Refresh dictionary","刷新字典")).x+ImGui::GetStyle().FramePadding.x*2;
         ImGui::SetNextItemWidth(std::max(50.0f,ImGui::GetContentRegionAvail().x-refreshWidth-ImGui::GetStyle().ItemSpacing.x));
         if(ImGui::InputTextWithHint("##sdo-search",tr("Search name / index","搜索名称 / 索引"),sdoDictionaryView.filter,sizeof(sdoDictionaryView.filter)))sdoDictionaryView.dirty=true;
-        ImGui::SameLine();ImGui::BeginDisabled(!dictionaryEnabled||blocked(s));
+        ImGui::SameLine();ImGui::BeginDisabled(!dictionaryEnabled||sdoDictionaryView.pending.count(ui.selected));
         if(ImGui::Button(label("Refresh dictionary","刷新字典","sdo-refresh-dictionary").c_str(),{refreshWidth,0}))sdoDictionaryView.request(c,s,d->position);
         ImGui::EndDisabled();
         if(d&&sdoDictionaryView.pending.count(d->position))smallNote("Reading online descriptions…","正在读取在线对象描述…");
@@ -365,8 +373,9 @@ void sdoPage(Controller& c,const Snapshot& s) {
         } else if(d&&d->esiSdoDictionary)smallNote("ESI descriptions · current values are read from the slave","ESI 对象描述 · 当前值需从从站读取");
         else if(d&&!coe)smallNote("The selected slave does not declare CoE support.","所选从站未声明支持 CoE。");
         else if(d&&!d->sdoInfo)smallNote("No SDO Information support or ESI dictionary is available.","从站未声明支持 SDO Information，且没有 ESI 字典。");
-        else if(d&&d->state!=2)smallNote("Enter PRE-OP to read the online dictionary.","切换到 PRE-OP 可读取在线字典。");
-        else if(scriptRunning())smallNote("Use Refresh dictionary when the bus is available.","总线可用时，可点击刷新字典。");
+        else if(d&&!dictionaryState)smallNote("Online discovery requires PRE-OP, SAFE-OP or OP.","在线读取字典需要从站处于 PRE-OP、SAFE-OP 或 OP。");
+        else if(d&&s.scan.phase!=ScanPhase::Idle)smallNote("Loading descriptions during scan…","正在扫描并获取对象描述…");
+        else if(d)smallNote("Select Refresh dictionary to read online descriptions.","点击“刷新字典”可读取在线对象描述。");
         else smallNote("Select a slave in the topology tree.","请在左侧拓扑树中选择从站。");
         ImGui::Spacing();
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(5,5));
@@ -374,14 +383,14 @@ void sdoPage(Controller& c,const Snapshot& s) {
         // Preserve a readable name column in narrow windows. Reserve the
         // vertical scrollbar so it cannot cause horizontal scrolling at the
         // normal window size; only the table scrolls when space is limited.
-        const float dictionaryWidth=std::max(650.0f,ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ScrollbarSize);
+        const float dictionaryWidth=std::max(710.0f,ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ScrollbarSize);
         if(ImGui::BeginTable("sdo-dictionary-table",7,dictionaryFlags,{0,std::max(1.0f,ImGui::GetContentRegionAvail().y)},dictionaryWidth)) {
             ImGui::TableSetupColumn("Index : Sub",ImGuiTableColumnFlags_WidthFixed,98);
-            ImGui::TableSetupColumn(tr("Name","名称"),ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn(tr("Name","名称"),ImGuiTableColumnFlags_WidthFixed,232);
             ImGui::TableSetupColumn(tr("Type","类型"),ImGuiTableColumnFlags_WidthFixed,62);
             ImGui::TableSetupColumn(tr("Bits","位长"),ImGuiTableColumnFlags_WidthFixed,32);
             ImGui::TableSetupColumn(tr("Access","权限"),ImGuiTableColumnFlags_WidthFixed,46);
-            ImGui::TableSetupColumn(tr("Read cache","读取缓存"),ImGuiTableColumnFlags_WidthFixed,90);
+            ImGui::TableSetupColumn(tr("Read cache","读取缓存"),ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn(tr("Source","来源"),ImGuiTableColumnFlags_WidthFixed,72);
             ImGui::TableSetupScrollFreeze(0,1);ImGui::TableHeadersRow();
             uint64_t currentIndex=0,currentSub=0;parseUnsigned(ui.sdoIndex,65535,currentIndex);parseUnsigned(ui.sdoSub,255,currentSub);
@@ -436,10 +445,22 @@ void sdoPage(Controller& c,const Snapshot& s) {
             ImGui::EndTable();
         }
         ImGui::Spacing();fieldLabel("Write value","写入值");ImGui::InputText("##sdo-value",ui.sdoValue,sizeof(ui.sdoValue));ImGui::Spacing();const float buttonWidth=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
-        ImGui::BeginDisabled(!enabled);ImGui::PushStyleColor(ImGuiCol_Button,teal);ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1,1,1,1));const bool read=ImGui::Button(label("Read","读取","sdo-read").c_str(),{buttonWidth,30});ImGui::PopStyleColor(2);ImGui::SameLine();const bool write=ImGui::Button(label("Write","写入","sdo-write").c_str(),{buttonWidth,30});
+        uint64_t index=0,sub=0;
+        const bool validAddress=parseUnsigned(ui.sdoIndex,65535,index)&&parseUnsigned(ui.sdoSub,255,sub);
+        const auto* entry=validAddress?sdoDictionaryView.findEntry(uint16_t(index),uint8_t(sub)):nullptr;
+        const bool mappingLocked=s.running&&validAddress&&isSdoMappingIndex(uint16_t(index));
+        ImGui::BeginDisabled(!enabled||!sdoAccessAllowed(state,entry,false));
+        ImGui::PushStyleColor(ImGuiCol_Button,teal);ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1,1,1,1));
+        const bool read=ImGui::Button(label("Read","读取","sdo-read").c_str(),{buttonWidth,30});
+        ImGui::PopStyleColor(2);ImGui::EndDisabled();ImGui::SameLine();
+        ImGui::BeginDisabled(!enabled||mappingLocked||!sdoAccessAllowed(state,entry,true));
+        const bool write=ImGui::Button(label("Write","写入","sdo-write").c_str(),{buttonWidth,30});
+        if(mappingLocked&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",tr("Stop cyclic I/O before changing the PDO mapping.","修改 PDO 映射前请先停止周期 I/O。"));
+        ImGui::EndDisabled();
         if(read||write) {
-            uint64_t index=0,sub=0;std::vector<uint8_t> bytes;std::string error;
-            if(!parseUnsigned(ui.sdoIndex,65535,index)||!parseUnsigned(ui.sdoSub,255,sub))ui.localError="Invalid Index / SubIndex.";
+            std::vector<uint8_t> bytes;std::string error;
+            if(!validAddress)ui.localError="Invalid Index / SubIndex.";
             else if(read&&(ui.sdoCapacity<1||ui.sdoCapacity>65536))ui.localError="SDO receive capacity must be 1..65536 bytes";
             else if(write&&!(ui.sdoType==sdoBytesType?parseHex(ui.sdoValue,bytes,error):encodeValue(ui.sdoValue,sdoTypes[ui.sdoType],ui.sdoHex,bytes,error)))ui.localError=error;
             else {
@@ -451,16 +472,14 @@ void sdoPage(Controller& c,const Snapshot& s) {
                 if(write&&latestTicket()!=previous)sdoRead.values.erase({ui.selected,(uint32_t(index)<<8)|uint32_t(sub)});
             }
         }
-        ImGui::EndDisabled();ImGui::Spacing();resultBox("sdo-read-result",95);smallText(tr("READ CACHE · ORIGINAL BYTES","读取缓存 · 原始字节"));
-        uint64_t index=0,sub=0;
-        const auto* value=parseUnsigned(ui.sdoIndex,65535,index)&&parseUnsigned(ui.sdoSub,255,sub)?sdoRead.find(ui.selected,uint16_t(index),uint8_t(sub)):nullptr;
+        ImGui::Spacing();resultBox("sdo-read-result",95);smallText(tr("READ CACHE · ORIGINAL BYTES","读取缓存 · 原始字节"));
+        const auto* value=validAddress?sdoRead.find(ui.selected,uint16_t(index),uint8_t(sub)):nullptr;
         if(value) {
             smallText(objectAddress(uint16_t(index),uint8_t(sub)).c_str());monoText(hexBytes(value->bytes));
             if(value->type!="BYTES"){const auto decoded=sdoValueText(*value,ui.sdoHex);ImGui::TextWrapped("%s",value->type=="STRING"?decoded.c_str():trMessage(decoded).c_str());}
         }else smallNote("No read result","尚无读取结果");endResultBox();ImGui::Spacing();
-        if(s.running)smallNote("Stop cyclic exchange before synchronous SDO access.","同步访问 SDO 前请先停止周期交换。");
-        else if(!coe)smallNote("The selected slave does not declare CoE support.","所选从站未声明支持 CoE。");
-        else if(state==1||state==3)smallNote("Mailbox SDO access requires PRE-OP, SAFE-OP or OP.","Mailbox SDO 访问需要 PRE-OP、SAFE-OP 或 OP。");
+        if(!coe)smallNote("The selected slave does not declare CoE support.","所选从站未声明支持 CoE。");
+        else if(!sdoAccessAllowed(state,nullptr,false))smallNote("SDO access requires confirmed PRE-OP, SAFE-OP or OP.","SDO 访问需要从站处于已确认的 PRE-OP、SAFE-OP 或 OP 状态。");
         else smallNote("Select an object or enter an address. The slave validates read / write access.","选择对象或手动填写地址，读写权限以从站实际响应为准。");
         ImGui::EndChild();endCard();ImGui::EndTable();
     }

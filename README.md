@@ -49,9 +49,9 @@ On Linux, install a C++17 compiler, CMake 3.28+, Make and the development librar
 4. Read input signals or edit mapped outputs directly. State, type, direction and range checks still apply.
 5. Open Scripts for saved Lua files, API snippets and timer/cycle automation. Script messages and errors use the shared Log window.
 
-The default target period is 10 ms; available periods are 500 us, 1, 2, 5, 10, 20, 50 and 100 ms. These are requested periods, with measured timing statistics rather than a hard real-time guarantee. Synchronous ESC register and CoE SDO access requires cyclic exchange to be stopped.
+The default target period is 10 ms; available periods are 500 us, 1, 2, 5, 10, 20, 50 and 100 ms. These are requested periods, with measured timing statistics rather than a hard real-time guarantee. CoE SDO reads and writes are available in PRE-OP, SAFE-OP and OP according to the object's access rights. Synchronous ESC register access requires stopped cyclic I/O.
 
-CoE / SDO displays the selected slave's object dictionary from a matching ESI and, when supported, online SDO Information in PRE-OP. Select an entry to fill its address and type; read values explicitly. Sources and partial discovery are identified, and ESI default values are never presented as current device values.
+Scanning prepares the PDO layout and available descriptions for each slave before enabling bus controls. CoE / SDO displays the selected slave's cached dictionary from online SDO Information and matching ESI files. Select an entry to fill its address and type; read values explicitly. Sources and partial discovery are identified, and ESI default values are never presented as current device values.
 
 **FoE** uploads/downloads files in confirmed PRE-OP or BOOT with cyclic I/O and scripts stopped. Use the shared **BOOT / INIT / PRE-OP / SAFE-OP / OP** toolbar; BOOT follows the selected current/all-slave scope and requires valid bootstrap mailboxes. Filename, password and firmware activation follow the device vendor's procedure. Exiting BOOT requires a new scan before cyclic I/O. FoE completion confirms file transfer; whether firmware is activated is determined by the slave. The [release user guide](resources/release/README.md#foe-file-transfer) describes the workflow.
 

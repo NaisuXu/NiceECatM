@@ -37,7 +37,7 @@
 
 另有六项离线检查，在中英文最小窗口下注入有新版、无新版、检测不可用的结果，验证顶栏无滚动溢出且不弹窗；有新版时显示轻量提示。`--ui-smoke-update available|current|unavailable` 始终使用模拟响应，不访问 GitHub。
 
-在线字典尚未使用支持 SDO Information 的真实 CoE 从站验证。随附的 AX58100 和 LAN9252 ESI 仅描述 PDO，其缺少字典的情况按空描述测试，不视为在线枚举成功。
+2026-11-30 使用 Intel 网口和一台 `rp30_encoder` 从站进行了实测。PRE-OP 扫描完成时已取得 9 个 PDO 信号的名称，以及 18 个 SDO 对象、120 个条目。进入 OP 后刷新字典，对象和条目数一致，WKC 为 1/1。再次扫描时，在读取字典阶段取消后，总线断开，未完成的拓扑被清除。随附的 AX58100 和 LAN9252 ESI 文件只包含 PDO 定义。
 
 检查程序复制到 `build/windows-mingw-release/smoke/app/`，截图位于 `smoke/`，测试配置和脚本与已安装应用隔离。
 

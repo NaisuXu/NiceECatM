@@ -27,7 +27,8 @@ bool entered=false,released=false;
 std::atomic<bool> staleHealth{false};
 std::atomic<uint64_t> observedCycles{0};
 std::atomic<int> pendingDiagnostic{0};
-std::atomic<unsigned> descriptionReads{0};
+std::atomic<bool> holdScan{false};
+std::atomic<bool> holdSdoForStop{false};
 int checks=0;
 void check(bool value,const char* message) {++checks;if(!value)throw std::runtime_error(message);}
 bool waitFor(const std::function<bool()>& condition) {
@@ -42,19 +43,21 @@ namespace niceecatm {
 class BlockingBackend final:public Backend {
     std::unique_ptr<Backend> simulation_=makeSimulation();
     unsigned scanNumber_=0;
-    bool descriptionPending_=false;
 public:
     Result adapters() override {return simulation_->adapters();}
-    Result scan(const Connection& c) override {
+    Result scan(const Connection& c,const ScanControl& control) override {
         auto result=simulation_->scan(c);
-        if(result.ok)++scanNumber_;
-        descriptionPending_=result.ok;
+        if(!result.ok)return result;
+        const auto total=int(simulation_->snapshot().slaves.size());
+        for(int slave=1;slave<=total;++slave) {
+            control.progress({slave-1,total,slave,ScanPhase::SdoDictionary});
+            while(slave==2&&holdScan.load()) {
+                if(control.canceled())return {false,"Scan cancelled.",{}};
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        ++scanNumber_;
         return result;
-    }
-    bool hasPendingPdoDescriptions() const override {return descriptionPending_;}
-    bool servicePdoDescriptions() override {
-        if(!descriptionPending_)return false;
-        descriptionPending_=false;++descriptionReads;return true;
     }
     Result state(int slave,AlState s) override {return simulation_->state(slave,s);}
     Result setCycle(int cycleUs) override {return simulation_->setCycle(cycleUs);}
@@ -66,19 +69,39 @@ public:
         return simulation_->readRegister(slave,offset,length);
     }
     Result writeRegister(int slave,uint16_t offset,const std::vector<uint8_t>& b) override {return simulation_->writeRegister(slave,offset,b);}
-    Result readSdo(int slave,uint16_t index,uint8_t sub,int size) override {return simulation_->readSdo(slave,index,sub,size);}
-    Result writeSdo(int slave,uint16_t index,uint8_t sub,const std::vector<uint8_t>& b) override {return simulation_->writeSdo(slave,index,sub,b);}
-    Result readSdoDictionary(int slave) override {return simulation_->readSdoDictionary(slave);}
+    Result readSdo(int slave,uint16_t index,uint8_t sub,int size,const SdoCycleBudget& budget) override {
+        // Emulate a slave with a slow mailbox, yielding repeatedly at the
+        // same boundary that the real transport uses between mailbox polls.
+        if(budget) {
+            const auto delay=holdSdoForStop.load()?std::chrono::seconds(3):std::chrono::milliseconds(150);
+            const auto deadline=std::chrono::steady_clock::now()+delay;
+            while(std::chrono::steady_clock::now()<deadline) {
+                if(budget()<=0)return {false,"Test SDO interrupted.",{}};
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return simulation_->readSdo(slave,index,sub,size,budget);
+    }
+    Result writeSdo(int slave,uint16_t index,uint8_t sub,const std::vector<uint8_t>& b,const SdoCycleBudget& budget) override {return simulation_->writeSdo(slave,index,sub,b,budget);}
+    Result readSdoDictionary(int slave,const SdoCycleBudget& budget) override {
+        if(budget) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(150);
+            while(std::chrono::steady_clock::now()<deadline) {
+                if(budget()<=0)return {false,"Test dictionary discovery interrupted.",{}};
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return simulation_->readSdoDictionary(slave,budget);
+    }
     Result writeOutput(int slave,int offset,const std::vector<uint8_t>& b) override {return simulation_->writeOutput(slave,offset,b);}
     void cycle() override {simulation_->cycle();++observedCycles;}
-    void close() override {descriptionPending_=false;simulation_->close();}
+    void close() override {simulation_->close();}
     Snapshot snapshot() const override {
         auto s=simulation_->snapshot();s.simulation=false;
         if(staleHealth.load())s.status="Working counter failed: inputs stale";
         if(s.connected) {
             auto& names=s.slaves.back().pdoEntries.back().names;
-            names.clear();
-            if(!descriptionPending_)names={{0,"Discovered on scan "+std::to_string(scanNumber_)}};
+            names={{0,"Discovered on scan "+std::to_string(scanNumber_)}};
         }
         return s;
     }
@@ -120,9 +143,16 @@ int main() {
         Command state;state.kind=CommandKind::State;state.state=AlState::Op;
         view=send(state);check(view.result.ok&&view.running,"OP starts cyclic owner");
         check(waitFor([&]{return controller.snapshot().cycles>2;}),"Cyclic process exchange advances independently of GUI");
-        Command sdo;sdo.kind=CommandKind::ReadSdo;sdo.slave=4;sdo.index=0x1000;sdo.length=4;
-        view=send(sdo);check(!view.result.ok&&view.running,"Synchronous Mailbox access cannot stall PDO cycles");
-        view=send(dictionary);check(!view.result.ok&&view.running,"Dictionary discovery cannot interrupt active cyclic I/O");
+        Command sdo;sdo.kind=CommandKind::WriteSdo;sdo.slave=4;sdo.index=0x8000;sdo.subindex=0x11;sdo.data={0x34,0x12};
+        view=send(sdo);check(view.result.ok&&view.running,"Controller admits SDO writes during cyclic I/O");
+        sdo.kind=CommandKind::ReadSdo;sdo.length=2;
+        view=send(sdo);check(view.result.ok&&view.result.data==sdo.data&&view.slaves[3].state==8,"Controller reads back the value in OP");
+        sdo.index=0xDEAD;view=send(sdo);
+        check(!view.result.ok&&view.result.message.find("0x06020000")!=std::string::npos,"Controller preserves SDO aborts during cyclic I/O");
+        const auto cyclesAtAbort=view.cycles;
+        check(waitFor([&]{const auto next=controller.snapshot();return next.running&&next.wkc==next.expectedWkc&&next.cycles>cyclesAtAbort;}),
+              "Cyclic exchange continues after an SDO abort in OP");
+        view=send(dictionary);check(view.result.ok&&view.running&&view.slaves[3].sdoDictionary->complete,"Dictionary refresh succeeds while simulation stays in OP");
         state.state=AlState::PreOp;view=send(state);check(view.result.ok&&!view.running&&view.slaves[4].state==2,"Lower-state request stops cycles first");
         check(view.slaves[4].outputs[0]==0xaa,"State control preserves output image");
 
@@ -132,21 +162,61 @@ int main() {
         check(!view.connected&&view.slaves.empty()&&view.generation>beforeMode,"Mode changes clear prior devices and advance generation");
         auto discoveredName=[](const Snapshot& s){return pdoEntryName(s.slaves.back().pdoEntries.back(),false);};
         check(controller.setScriptRunning(true),"Script acquires bus for its scan");
-        scan.connection.mode=ConnectionMode::Hardware;view=send(scan);check(view.result.ok&&view.connected,"Test backend scan");
-        check(discoveredName(view).empty()&&descriptionReads==0,"Script can inspect layout before optional mailbox reads");
+        scan.connection.mode=ConnectionMode::Hardware;
+        holdScan=true;
+        const auto scanTicket=controller.submit(scan);
+        check(scanTicket&&waitFor([&]{return controller.snapshot().scan.slave==2;}),"Worker publishes multi-slave scan progress");
+        view=controller.snapshot();
+        check(view.busy&&view.scan.request==scanTicket&&view.scan.completed==1&&view.scan.total==int(view.slaves.size())&&
+              view.scan.phase==ScanPhase::SdoDictionary&&!view.mapped,"Topology and completed count are visible while map is unavailable");
+        check(controller.pending(scanTicket)&&!controller.submit(state)&&!controller.submit(output)&&!controller.submit(dictionary),
+              "Preparing scan rejects state and output changes and mailbox requests");
+        check(waitFor([&]{
+            const auto snapshot=controller.snapshot();
+            for(const auto& line:snapshot.logs)if(line.message=="Slave 2/5: Reading SDO dictionary")return true;
+            return false;
+        }),"A slow scan reports the active slave and phase in the shared log before it finishes");
+        holdScan=false;
+        Result prepared;
+        check(waitFor([&]{return controller.result(scanTicket,prepared);})&&prepared.ok,"Script scan finishes after descriptions");
+        view=controller.snapshot();
+        check(view.scan.request==0&&!view.busy&&view.mapped&&discoveredName(view)=="Discovered on scan 1","Prepared names become available on completion");
         controller.setScriptRunning(false);
-        check(waitFor([&]{return discoveredName(controller.snapshot())=="Discovered on scan 1";}),"Idle worker publishes newly discovered name to GUI");
-        check(discoveredName(controller.scriptSnapshot())=="Discovered on scan 1"&&controller.snapshot().generation==view.generation,
-              "Metadata update reaches script snapshot in the same connection generation");
-
-        check(controller.setScriptRunning(true),"Hold optional mailbox reads across rescan");
-        view=send(scan);check(view.result.ok&&discoveredName(view).empty(),"Rescan clears previous description even with identical PDO mapping");
-        state.state=AlState::Op;view=send(state);check(view.result.ok&&view.running,"Start cyclic exchange with descriptions pending");
-        controller.setScriptRunning(false);
-        check(waitFor([&]{return controller.snapshot().cycles>=3;}),"Cyclic exchange continues while descriptions are pending");
-        check(descriptionReads==1&&discoveredName(controller.snapshot()).empty(),"No optional mailbox accesses during cyclic I/O");
+        holdScan=true;
+        const auto cancelScan=controller.submit(scan);
+        check(cancelScan&&waitFor([&]{return controller.snapshot().scan.slave==2;})&&controller.cancel(cancelScan),"Cancel scan during dictionary discovery");
+        check(waitFor([&]{return controller.result(cancelScan,prepared);})&&!prepared.ok&&!controller.snapshot().connected&&
+              controller.snapshot().slaves.empty(),"Cancelled rescan discards the partial inventory and connection");
+        const auto dropScan=controller.submit(scan);
+        check(dropScan&&waitFor([&]{return controller.snapshot().scan.slave==2;}),"Another scan may start after cancellation");
+        const auto drop=controller.submit(disconnectBeforeMode);
+        check(drop&&waitFor([&]{return controller.result(drop,prepared);})&&prepared.ok&&!controller.snapshot().connected&&
+              controller.result(dropScan,prepared)&&!prepared.ok,"Disconnect cancels an active scan before disconnecting");
+        holdScan=false;
+        view=send(scan);check(view.result.ok&&discoveredName(view)=="Discovered on scan 2","Rescan publishes the new complete metadata");
+        state.state=AlState::Op;view=send(state);check(view.result.ok&&view.running,"OP starts after preparation");
+        const auto cyclesBeforeDiscovery=observedCycles.load();
+        view=send(dictionary);
+        check(view.result.ok&&view.running&&view.slaves[3].state==8&&view.slaves[3].sdoDictionary&&view.slaves[3].sdoDictionary->complete&&
+              observedCycles.load()>=cyclesBeforeDiscovery+3,"Manual dictionary refresh after OP completes across live PDO cycles");
+        sdo.index=0x1000;sdo.subindex=0;sdo.length=4;
+        const auto cyclesBeforeRead=observedCycles.load();
+        view=send(sdo);
+        check(view.result.ok&&view.result.data.size()==4&&view.running&&observedCycles.load()>=cyclesBeforeRead+3,
+              "Slow SDO upload completes with intervening PDO cycles");
+        holdSdoForStop=true;
+        const auto slowReadId=controller.submit(sdo);
+        const auto cyclesBeforeStop=view.cycles;
+        check(slowReadId&&waitFor([&]{
+            const auto pending=controller.snapshot();
+            return pending.busy&&pending.running&&pending.cycles>=cyclesBeforeStop+3&&controller.pending(slowReadId);
+        }),"Pending SDO publishes busy status and current cyclic data together");
         state.state=AlState::PreOp;view=send(state);check(view.result.ok,"Return to stopped PRE-OP");
-        check(waitFor([&]{return discoveredName(controller.snapshot())=="Discovered on scan 2";}),"Returning to PRE-OP resumes and publishes descriptions for new scan");
+        Result interrupted;
+        check(controller.result(slowReadId,interrupted)&&!interrupted.ok&&interrupted.message=="Test SDO interrupted."&&!view.running,
+              "Priority PRE-OP interrupts an active SDO and preserves its completion result");
+        holdSdoForStop=false;
+        check(discoveredName(view)=="Discovered on scan 2","Back in PRE-OP the discovered description is retained");
         cycle.connection.cycleUs=100000;view=send(cycle);
         observedCycles=0;state.state=AlState::Op;view=send(state);
         check(waitFor([]{return observedCycles.load()>0;}),"Long-period exchange starts");

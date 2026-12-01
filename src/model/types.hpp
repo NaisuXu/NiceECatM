@@ -33,6 +33,19 @@ struct SdoEntry {
     std::string type;
     std::vector<LocalizedText> names;
 };
+inline bool sdoAccessAllowed(uint16_t state,const SdoEntry* entry,bool write) {
+    unsigned bit;
+    switch(static_cast<AlState>(state)) {
+        case AlState::PreOp: bit=0;break;
+        case AlState::SafeOp: bit=1;break;
+        case AlState::Op: bit=2;break;
+        default: return false;
+    }
+    return !entry||!entry->accessKnown||(entry->access&(1u<<(bit+(write?3:0))))!=0;
+}
+inline bool isSdoMappingIndex(uint16_t index) {
+    return index>=0x1600 && index<=0x1c2f;
+}
 struct SdoObject {
     uint16_t index=0;
     uint8_t objectCode=0, maxSubindex=0;
@@ -94,6 +107,16 @@ struct Result {
     // Enumeration results do not replace the active connection or its list.
     std::optional<std::vector<Adapter>> adapters{};
 };
+enum class ScanPhase { Idle, Detecting, PdoMapping, PdoNames, SdoDictionary };
+struct ScanProgress {
+    int completed=0,total=0,slave=0;
+    ScanPhase phase=ScanPhase::Idle;
+    uint64_t request=0;
+};
+struct ScanControl {
+    std::function<bool()> canceled;
+    std::function<void(const ScanProgress&)> progress;
+};
 enum class EepromStage { Idle, Preparing, Reading, Writing, Verifying, Complete, Cancelled, Failed };
 struct EepromProgress {
     EepromStage stage=EepromStage::Idle;
@@ -152,6 +175,7 @@ struct Snapshot {
     std::vector<Slave> slaves;
     std::vector<LogEntry> logs;
     Result result;
+    ScanProgress scan;
     EepromProgress eeprom;
     FoeProgress foe;
     // On-demand per-cycle trend samples for the monitored signal keys.

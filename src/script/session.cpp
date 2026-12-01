@@ -21,7 +21,8 @@ bool Session::start(std::string name,std::string source) {
     startError_.clear();
     if(!runtime_.load(std::move(name),std::move(source)))return false;
     if(!controller_.setScriptRunning(true)) {
-        startError_="Wait for the FoE transfer or BOOT transition to finish before starting a script.";
+        startError_=controller_.snapshot().scan.request?"Wait for the bus scan to finish.":
+            "Wait for the FoE transfer or BOOT transition to finish before starting a script.";
         return false;
     }
     try {

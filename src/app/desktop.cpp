@@ -59,7 +59,10 @@ int runDesktop(int argc,char**argv) {
     io.Fonts->AddFontFromMemoryCompressedBase85TTF(niceecatmFontData(),13.0f,&fallbackCfg);
     niceecatm::configureWorkbenchFonts(regular,small,title,value,mono);
     ImGui_ImplSDL3_InitForSDLRenderer(window,renderer);ImGui_ImplSDLRenderer3_Init(renderer);
-    niceecatm::configureWorkbench(language.empty()?nullptr:language.c_str(),tab.empty()?nullptr:tab.c_str(),device);
+    // Scan on Diagnostics and visit a data page for the first time in OP.
+    const bool openTabAfterOp=smokeCyclic&&(tab=="sdo"||tab=="pdo");
+    const char* startupTab=openTabAfterOp?"diagnostics":tab.c_str();
+    niceecatm::configureWorkbench(language.empty()?nullptr:language.c_str(),startupTab,device);
     niceecatm::configureWorkbenchEepromImage(esiImage.empty()?nullptr:esiImage.c_str());
     niceecatm::configureWorkbenchMode(startupMode);
     niceecatm::updates::Checker updateChecker;
@@ -87,10 +90,19 @@ int runDesktop(int argc,char**argv) {
       if(smokeCyclic) {
         const auto snapshot=controller.snapshot();
         if(!cyclicRequested&&snapshot.simulation&&snapshot.mapped&&!snapshot.busy) {
+          if(openTabAfterOp&&device==4) {
+            const auto& slaves=snapshot.slaves;
+            if(slaves.size()<4||!slaves[3].sdoDictionary||!slaves[3].sdoDictionary->complete||
+               slaves[3].sdoDictionary->objects.size()!=4) {
+              std::cerr<<"The completed scan did not prepare the SDO dictionary before first opening a data page.\n";
+              exitCode=1;
+            }
+          }
           niceecatm::Command command;command.kind=niceecatm::CommandKind::State;command.state=niceecatm::AlState::Op;
           cyclicRequested=controller.submit(command)!=0;
         }
         if(snapshot.running&&snapshot.actualCycleUs>0&&snapshot.cycles!=lastCyclicSample) {
+          if(openTabAfterOp&&cyclicSamples==0)niceecatm::configureWorkbench(nullptr,tab.c_str());
           lastCyclicSample=snapshot.cycles;++cyclicSamples;
         }
       }
@@ -158,7 +170,7 @@ int runDesktop(int argc,char**argv) {
           }
           if(checked!=4){std::cerr<<"FoE layout check did not find both cards and bodies.\n";exitCode=1;}
         }
-        if(smoke&&!smokeCyclic&&tab=="sdo"&&device==4) {
+        if(smoke&&tab=="sdo"&&device==4) {
           const auto snapshot=controller.snapshot();
           if(snapshot.slaves.size()<4||!snapshot.slaves[3].sdoDictionary||!snapshot.slaves[3].sdoDictionary->complete||snapshot.slaves[3].sdoDictionary->objects.size()!=4) {
             std::cerr<<"SDO UI smoke did not discover the simulation dictionary.\n";exitCode=1;
@@ -178,6 +190,17 @@ int runDesktop(int argc,char**argv) {
           const auto snapshot=controller.snapshot();
           if(!snapshot.simulation||!snapshot.running||cyclicSamples<3) {
             std::cerr<<"Cyclic UI smoke did not produce populated simulation history.\n";exitCode=1;
+          }
+          if(openTabAfterOp&&device==4) {
+            const char* tableName=tab=="pdo"?"/signal-table_":"/sdo-dictionary-table_";
+            auto& context=*ImGui::GetCurrentContext();
+            bool hasRows=false;
+            for(int n=0;n<context.Tables.GetMapSize();++n) {
+              const auto* table=context.Tables.TryGetMapData(n);
+              if(table&&table->LastFrameActive==context.FrameCount&&std::strstr(table->InnerWindow->Name,tableName))
+                hasRows=table->CurrentRow>=3; // EL3062 has three PDO signals and more than three SDO entries.
+            }
+            if(!hasRows){std::cerr<<"First visit to "<<tab<<" in OP did not display simulated entries.\n";exitCode=1;}
           }
           if(tab=="diagnostics") {
             int checked=0;

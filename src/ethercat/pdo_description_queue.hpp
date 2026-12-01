@@ -6,7 +6,7 @@
 #include <map>
 
 namespace niceecatm {
-enum class PdoDescriptionStatus { Available, Missing, Failed };
+enum class PdoDescriptionStatus { Available, Missing, Failed, NoResponse };
 
 struct PdoDescription {
     PdoDescriptionStatus status;
@@ -26,6 +26,7 @@ class PdoDescriptionQueue {
     std::vector<Object> objects_;
     size_t next_=0, unavailable_=0;
     unsigned consecutiveFailures_=0;
+    bool retrying_=false;
 public:
     explicit PdoDescriptionQueue(const std::vector<PdoEntry>& entries) {
         std::map<uint32_t,size_t> positions;
@@ -45,12 +46,21 @@ public:
     template<class Reader>
     bool step(std::vector<PdoEntry>& entries,Reader&& read) {
         if(!pending())return false;
-        const auto& object=objects_[next_++];
+        const auto& object=objects_[next_];
         const auto description=read(object.index,object.subindex);
-        if(description.status!=PdoDescriptionStatus::Failed)consecutiveFailures_=0;
+        if(description.status==PdoDescriptionStatus::Failed||description.status==PdoDescriptionStatus::NoResponse)
+            ++consecutiveFailures_;
+        else consecutiveFailures_=0;
+        // Retry an unanswered lookup once. A slave
+        // that has stopped replying still receives at most three attempts.
+        if(description.status==PdoDescriptionStatus::NoResponse&&!retrying_&&!stoppedAfterFailures()) {
+            retrying_=true;
+            return false;
+        }
+        retrying_=false;
+        ++next_;
         if(description.status!=PdoDescriptionStatus::Available) {
             ++unavailable_;
-            if(description.status==PdoDescriptionStatus::Failed)++consecutiveFailures_;
             if(stoppedAfterFailures()) {
                 unavailable_+=objects_.size()-next_;
                 next_=objects_.size();

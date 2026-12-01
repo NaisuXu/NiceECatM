@@ -81,14 +81,19 @@ void unavailableEntries() {
 
     PdoDescriptionQueue queue(entries);
     std::vector<unsigned> reads;
+    bool delayed=true;
     auto read = [&](uint16_t, uint8_t subindex) {
         reads.push_back(subindex);
         if (subindex == 1) return PdoDescription{PdoDescriptionStatus::Missing};
+        if (subindex == 2 && delayed) {
+            delayed=false;
+            return PdoDescription{PdoDescriptionStatus::NoResponse};
+        }
         if (subindex == 3) return PdoDescription{PdoDescriptionStatus::Failed};
         return PdoDescription{PdoDescriptionStatus::Available, 5, 8, "present"};
     };
     while (queue.pending()) queue.step(entries, read);
-    check((reads == std::vector<unsigned>{1, 2, 3, 4}), "Deduplicate requests and skip padding");
+    check((reads == std::vector<unsigned>{1, 2, 2, 3, 4}), "Retry only the unanswered entry, deduplicate requests and skip padding");
     check(entries[0].names.empty() && entries[2].names.empty() && entries[5].names.empty(),
           "Missing and failed descriptions must leave the data unnamed");
     check(pdoEntryName(entries[1], false) == "present" && pdoEntryName(entries[3], false) == "present" &&
@@ -98,7 +103,7 @@ void unavailableEntries() {
     unsigned failures = 0;
     auto fail = [&](uint16_t, uint8_t) {
         ++failures;
-        return PdoDescription{PdoDescriptionStatus::Failed};
+        return PdoDescription{PdoDescriptionStatus::NoResponse};
     };
     while (unavailable.pending()) unavailable.step(entries, fail);
     check(failures == 3, "An unresponsive slave must not time out once per mapped field");

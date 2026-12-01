@@ -105,6 +105,8 @@ struct Controller::Impl {
     bool quitting=false;
     uint64_t nextId=1,generation=1,lastCompleted=0,logSequence=0;
     uint64_t activeRequest=0;
+    uint64_t scanRequest=0;
+    bool scanCancelable=false;
     Snapshot published,current,scriptPublished;
     std::atomic<bool> scriptSnapshots{false};
     std::atomic<bool> scriptRunning{false},cancelActive{false},shutdown{false};
@@ -202,7 +204,7 @@ struct Controller::Impl {
         current.eeprom=eeprom;
         current.foe=foe;
         current.trends=backend->trendHistory();
-        // Cache the decorated layout between scans and idle description updates.
+        // The completed scan owns the decorated layout until rescan or invalidation.
         if(mode==ConnectionMode::Programming) {
             descriptions.clear();library={};
             current.esiDirectory.clear();current.esiStatus.clear();current.esiFiles=current.esiDevices=0;
@@ -234,15 +236,16 @@ struct Controller::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             current.logs=logs;published=current;scriptPublished=current;
+            if(!busy&&scanRequest==lastCompleted)scanRequest=0;
             notifyScriptUpdate();
         }
         nextPublication=Clock::now()+std::chrono::milliseconds(100);
     }
-    void publishScriptSnapshot() {
+    void publishScriptSnapshot(bool busy) {
         if(!scriptSnapshots.load(std::memory_order_relaxed))return;
         Snapshot fast=backend->snapshot();
         fast.connection.mode=mode;fast.simulation=mode==ConnectionMode::Simulation;fast.eeprom=eeprom;fast.foe=foe;
-        fast.generation=generation;fast.completed=lastCompleted;fast.result=lastResult;fast.busy=false;
+        fast.generation=generation;fast.completed=lastCompleted;fast.result=lastResult;fast.busy=busy;
         fast.cycles=cycles;fast.missed=missed;fast.actualCycleUs=actualCycle;fast.maxJitterUs=maxJitter;
         std::lock_guard<std::mutex> lock(mutex);
         fast.logs=logs;
@@ -261,6 +264,69 @@ struct Controller::Impl {
     }
     void resetTiming() {
         cycles=missed=0;actualCycle=maxJitter=0;previousCycle={};nextCycle={};
+    }
+    Result prepareScan(const Connection& connection) {
+        bool topologyPublished=false;
+        appendLog("Detecting slaves for bus scan.",false);
+        ScanProgress stage;
+        bool stageLogged=true;
+        auto nextProgressLog=Clock::now()+std::chrono::seconds(1);
+        ScanControl control;
+        // The backend polls between mailbox requests, including while a large
+        // dictionary is being read. Fast scans only need the start and result.
+        control.canceled=[&] {
+            if(cancelActive.load()||shutdown.load())return true;
+            if(!stageLogged&&stage.slave>0&&Clock::now()>=nextProgressLog) {
+                const char* detail="";
+                switch(stage.phase) {
+                    case ScanPhase::PdoMapping: detail="Reading PDO mapping";break;
+                    case ScanPhase::PdoNames: detail="Reading PDO signal descriptions";break;
+                    case ScanPhase::SdoDictionary: detail="Reading SDO dictionary";break;
+                    default: return false;
+                }
+                appendLog("Slave "+std::to_string(stage.slave)+"/"+std::to_string(stage.total)+": "+detail,false);
+                stageLogged=true;
+                nextProgressLog=Clock::now()+std::chrono::seconds(1);
+            }
+            return false;
+        };
+        control.progress=[&](const ScanProgress& progress) {
+            if(stage.slave!=progress.slave||stage.phase!=progress.phase)stageLogged=false;
+            stage=progress;
+            // Publish the inventory once. Subsequent notifications only move
+            // the progress counters, even on a bus with many large dictionaries.
+            const bool first=progress.phase==ScanPhase::Detecting&&progress.total==0;
+            const bool inventory=!topologyPublished&&progress.total>0;
+            Snapshot overview;
+            if(inventory) {
+                overview=backend->snapshot();
+                topologyPublished=!overview.slaves.empty();
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            if(first||inventory) {
+                overview.generation=generation;overview.completed=lastCompleted;
+                overview.result=lastResult;overview.busy=true;overview.mapped=false;
+                overview.connection=connection;overview.simulation=mode==ConnectionMode::Simulation;
+                overview.adapters=published.adapters;overview.logs=logs;
+                published=std::move(overview);scriptPublished=published;
+            }
+            published.scan=progress;published.scan.request=activeRequest;
+            scriptPublished.scan=published.scan;
+            notifyScriptUpdate();
+        };
+        control.progress({0,0,0,ScanPhase::Detecting});
+        auto result=backend->scan(connection,control);
+        // Commit and cancel have a single decision point. A cancellation
+        // accepted after the last mailbox reply still discards the scan.
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            scanCancelable=false;
+        }
+        if(control.canceled()) {
+            backend->close();
+            return {false,"Scan cancelled.",{}};
+        }
+        return result;
     }
     Result selectMode(ConnectionMode next) {
         if(current.connected)return {false,"Disconnect before changing operating mode.",{}};
@@ -389,7 +455,7 @@ struct Controller::Impl {
             eeprom={};foe={};descriptionDirty=true;backend->clearTrend();
             clearTrendSelection();
             if(mode==ConnectionMode::Programming)return backend->scanProgramming(command.connection,eepromControl());
-            return backend->scan(command.connection);
+            return prepareScan(command.connection);
         case CommandKind::Disconnect:
             if(current.running) {auto stop=backend->stop();if(!stop.ok)log(stop);}
             backend->close();clearTrendSelection();++generation;resetTiming();markBusy();
@@ -412,17 +478,15 @@ struct Controller::Impl {
             if(current.running)return {false,"Stop cyclic exchange before register access.",{}};
             return backend->writeRegister(command.slave,command.address,command.data);
         case CommandKind::ReadSdo:
-            if(current.running)return {false,"Stop cyclic exchange before synchronous SDO access.",{}};
-            return backend->readSdo(command.slave,command.index,command.subindex,command.length);
         case CommandKind::WriteSdo:
-            if(current.running)return {false,"Stop cyclic exchange before synchronous SDO access.",{}};
-            return backend->writeSdo(command.slave,command.index,command.subindex,command.data);
         case CommandKind::ReadSdoDictionary: {
-            if(current.running)return {false,"Stop cyclic exchange before reading the object dictionary.",{}};
-            const auto selected=std::find_if(current.slaves.begin(),current.slaves.end(),[&](const Slave& slave){return slave.position==command.slave;});
-            if(!current.connected||selected==current.slaves.end())return {false,"Select a connected slave first.",{}};
-            if(selected->state!=2)return {false,"Object dictionary discovery requires confirmed PRE-OP.",{}};
-            return backend->readSdoDictionary(command.slave);
+            SdoCycleBudget budget;
+            if(current.running)budget=[this]{return serviceSdoCycles();};
+            if(command.kind==CommandKind::ReadSdoDictionary)
+                return backend->readSdoDictionary(command.slave,budget);
+            if(command.kind==CommandKind::ReadSdo)
+                return backend->readSdo(command.slave,command.index,command.subindex,command.length,budget);
+            return backend->writeSdo(command.slave,command.index,command.subindex,command.data,budget);
         }
         case CommandKind::WriteOutput:return backend->writeOutput(command.slave,command.offset,command.data);
         }
@@ -468,7 +532,7 @@ struct Controller::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             resultHistory[queued.id]=lastResult;
             activeRequest=0;
-            activeEeprom=false;
+            activeEeprom=false;scanCancelable=false;
             activeFoe=false;
             activeBoot=false;
             while(resultHistory.size()>512)resultHistory.erase(resultHistory.begin());
@@ -477,7 +541,24 @@ struct Controller::Impl {
             notifyScriptUpdate();
         }
     }
-    void exchange() {
+    // Called between mailbox operations by the I/O owner. A pending priority
+    // command must regain control even if the slave never answers its SDO.
+    int serviceSdoCycles() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(quitting||!urgent.empty())return 0;
+        }
+        // A mailbox datagram issued a few microseconds before a PDO deadline
+        // can reach the slave yet time out before its reply reaches the host.
+        // Give the due PDO its turn first when only the tail of a cycle remains.
+        if(nextCycle-Clock::now()<std::chrono::microseconds(100)) {
+            while(Clock::now()<nextCycle)std::this_thread::yield();
+            if(!exchange(true))return 0;
+        }
+        const auto remaining=std::chrono::duration_cast<std::chrono::microseconds>(nextCycle-Clock::now());
+        return static_cast<int>(std::max<int64_t>(1,remaining.count()));
+    }
+    bool exchange(bool busy=false) {
         const auto started=Clock::now();
         const auto period=std::chrono::microseconds(std::max(500,current.connection.cycleUs));
         if(previousCycle!=Clock::time_point{}) {
@@ -493,7 +574,7 @@ struct Controller::Impl {
         catch(const std::exception& error) {
             lastResult={false,std::string("Cyclic exchange failed: ")+error.what(),{}};log(lastResult);
             try{backend->stop();}catch(...){}
-            publish();return;
+            publish(busy);return false;
         }
         nextCycle+=period;
         const auto completed=Clock::now();
@@ -501,23 +582,20 @@ struct Controller::Impl {
             auto skipped=(completed-nextCycle)/period+1;
             missed+=uint64_t(skipped);nextCycle+=period*skipped;
         }
-        if(completed>=nextPublication)publish();
-        else publishScriptSnapshot();
+        if(completed>=nextPublication)publish(busy);
+        else publishScriptSnapshot(busy);
+        return current.running;
     }
     void run() {
         try {
             backend=makeSoem();log(backend->adapters());log({true,"I/O worker ready. Hardware traffic begins only after selecting an interface and scanning.",{}});publish();
             while(true) {
-                Queued queued{};bool haveCommand=false,cycleDue=false,readDescription=false,applyTrendSelection=false;
+                Queued queued{};bool haveCommand=false,cycleDue=false,applyTrendSelection=false;
                 std::vector<std::string> selectedTrends;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    auto canReadDescription=[this]{
-                        return mode==ConnectionMode::Hardware&&current.connected&&current.mapped&&
-                            !scriptRunning.load()&&backend->hasPendingPdoDescriptions();
-                    };
                     if(!current.running)ready.wait(lock,[&]{
-                        return quitting||!urgent.empty()||!normal.empty()||trendSelectionDirty||canReadDescription();
+                        return quitting||!urgent.empty()||!normal.empty()||trendSelectionDirty;
                     });
                     else if(urgent.empty()&&normal.empty())waitForCycle(lock);
                     if(quitting)break;
@@ -527,9 +605,9 @@ struct Controller::Impl {
                     cycleDue=current.running&&Clock::now()>=nextCycle;
                     if(!urgent.empty()) {queued=std::move(urgent.front());urgent.pop_front();haveCommand=true;}
                     else if(!cycleDue&&!normal.empty()) {queued=std::move(normal.front());normal.pop_front();haveCommand=true;}
-                    else if(!current.running)readDescription=canReadDescription();
                     if(haveCommand) {
                         activeRequest=queued.id;cancelActive.store(false);
+                        scanCancelable=queued.id==scanRequest;
                         activeEeprom=queued.command.kind==CommandKind::ReadEeprom||queued.command.kind==CommandKind::WriteEeprom||
                             (queued.command.kind==CommandKind::Scan&&queued.command.connection.mode==ConnectionMode::Programming);
                         activeFoe=queued.command.kind==CommandKind::FoeUpload||queued.command.kind==CommandKind::FoeDownload;
@@ -540,10 +618,6 @@ struct Controller::Impl {
                 if(haveCommand)execute(std::move(queued));
                 else if(cycleDue)exchange();
                 else if(applyTrendSelection)publish();
-                else if(readDescription) {
-                    if(backend->servicePdoDescriptions())descriptionDirty=true;
-                    if(!backend->hasPendingPdoDescriptions()||(descriptionDirty&&Clock::now()>=nextPublication))publish();
-                }
             }
             if(current.running)backend->stop();
             backend->close();
@@ -561,7 +635,7 @@ Controller::~Controller()=default;
 bool Controller::cancel(uint64_t request) {
     if(!request)return false;
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if(impl_->activeRequest==request&&(impl_->activeEeprom||impl_->activeFoe)){impl_->cancelActive.store(true);return true;}
+    if(impl_->activeRequest==request&&(impl_->scanCancelable||impl_->activeEeprom||impl_->activeFoe)){impl_->cancelActive.store(true);return true;}
     for(auto* queue:{&impl_->urgent,&impl_->normal}) {
         for(auto& queued:*queue) if(queued.id==request) {queued.canceled=true;return true;}
     }
@@ -569,18 +643,19 @@ bool Controller::cancel(uint64_t request) {
 }
 uint64_t Controller::submit(Command command) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if(impl_->activeFoe&&command.kind!=CommandKind::Disconnect)return 0;
+    if((impl_->scanRequest||impl_->activeFoe)&&command.kind!=CommandKind::Disconnect)return 0;
     const auto queued=impl_->urgent.size()+impl_->normal.size();
     // Reserve eight slots for Stop/Disconnect/lower-state requests even under a full normal queue.
     if(impl_->quitting||queued>=128||(!priority(command)&&queued>=120))return 0;
     if(command.generation==0)command.generation=impl_->published.generation;
     if(priority(command)) {
-        if(command.kind==CommandKind::Disconnect&&(impl_->activeEeprom||impl_->activeFoe))impl_->cancelActive.store(true);
+        if(command.kind==CommandKind::Disconnect&&(impl_->scanCancelable||impl_->activeEeprom||impl_->activeFoe))impl_->cancelActive.store(true);
         // Prevent an already queued OP/Start from undoing a user's subsequent stop.
         for(auto* queue:{&impl_->urgent,&impl_->normal})for(auto& entry:*queue)
             if(command.kind==CommandKind::Disconnect||raisesState(entry.command))entry.canceled=true;
     }
     const auto id=impl_->nextId++;
+    if(command.kind==CommandKind::Scan&&command.connection.mode!=ConnectionMode::Programming)impl_->scanRequest=id;
     auto& queue=priority(command)?impl_->urgent:impl_->normal;
     queue.push_back({id,std::move(command),false});impl_->notify();return id;
 }
@@ -608,7 +683,7 @@ bool Controller::waitForScriptUpdate(uint64_t& version,Snapshot& snapshot) const
 }
 bool Controller::setScriptRunning(bool running) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if(running&&(impl_->activeFoe||impl_->activeBoot))return false;
+    if(running&&(impl_->scanRequest||impl_->activeFoe||impl_->activeBoot))return false;
     impl_->scriptRunning.store(running);
     if(!running)impl_->ready.notify_one();
     return true;

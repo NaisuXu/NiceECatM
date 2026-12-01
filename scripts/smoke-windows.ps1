@@ -39,6 +39,10 @@ try {
     $eepromChecks = 0
     $esiExportChecks = 0
     foreach ($language in @('en', 'zh-CN')) {
+        foreach ($tab in @('sdo', 'pdo')) {
+            & $app --ui-smoke-cyclic --language $language --tab $tab --device 4 --frames 60
+            if ($LASTEXITCODE -ne 0) { throw "First visit in OP failed: $language / $tab" }
+        }
         # Deterministic injected results; this mode performs no HTTPS requests.
         foreach ($updateState in @('available', 'current', 'unavailable')) {
             & $app --ui-smoke-update $updateState --language $language --width 1100 --height 720 --frames 25 --screenshot (Join-Path $smokeRoot "$language-update-$updateState.bmp")

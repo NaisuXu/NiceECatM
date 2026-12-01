@@ -45,7 +45,7 @@ The shared toolbar exposes **BOOT / INIT / PRE-OP / SAFE-OP / OP**, with confirm
 
 Output writes prepare or update the mapped output image and preserve neighboring bits. Input and output copies remain separate. Bounds, scalar type, direction, mapping validity and device-state checks apply before modification. Register writes affecting SM/FMMU or PDO mapping invalidate the current mapping until a new scan.
 
-Synchronous ESC and SDO services require cycles to be stopped. An OP mailbox scheduler is not implemented. The backend retains SOEM's raw failure information rather than treating an attempted request as a confirmed result.
+During an SDO transfer the I/O owner services due PDO cycles between mailbox operations. Synchronous ESC register access and PDO mapping changes require stopped cyclic I/O. The backend retains SOEM's raw failure information rather than treating an attempted request as a confirmed result.
 
 ## Mapping and timing
 

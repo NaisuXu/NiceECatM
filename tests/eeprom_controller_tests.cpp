@@ -45,7 +45,7 @@ class MockProgramming final:public Backend {
     }
 public:
     Result adapters() override{view_.adapters={{"mock-wired","Mock physical interface"}};return {true,"Mock adapters",{}};}
-    Result scan(const Connection&) override{return unavailable();}
+    Result scan(const Connection&,const ScanControl&) override{return unavailable();}
     Result scanProgramming(const Connection& config,const EepromControl&) override{
         ++scans;view_.connection=config;view_.connected=true;view_.mapped=view_.running=false;
         Slave target;target.position=1;target.name="Read hardware identity";target.state=target.requested=1;
@@ -66,8 +66,8 @@ public:
     Result stop() override{return unavailable();}
     Result readRegister(int,uint16_t,int) override{return unavailable();}
     Result writeRegister(int,uint16_t,const std::vector<uint8_t>&) override{return unavailable();}
-    Result readSdo(int,uint16_t,uint8_t,int) override{return unavailable();}
-    Result writeSdo(int,uint16_t,uint8_t,const std::vector<uint8_t>&) override{return unavailable();}
+    Result readSdo(int,uint16_t,uint8_t,int,const SdoCycleBudget&) override{return unavailable();}
+    Result writeSdo(int,uint16_t,uint8_t,const std::vector<uint8_t>&,const SdoCycleBudget&) override{return unavailable();}
     Result writeOutput(int,int,const std::vector<uint8_t>&) override{return unavailable();}
     void cycle() override{++ordinary;}
     void close() override{view_.connected=view_.mapped=view_.running=false;view_.slaves.clear();}

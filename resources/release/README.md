@@ -26,15 +26,15 @@ Tests on an Intel I219-LM showed lower typical receive latency. Results depend o
 
 ## Basic operation
 
-1. Choose **Hardware**, **Single port**, **Normal mapping** and the wired interface connected to your slaves, then **Scan devices**. A successful scan leaves the slaves in **PRE-OP** with cyclic I/O stopped.
+1. Choose **Hardware**, **Single port**, **Normal mapping** and the wired interface connected to your slaves, then **Scan devices**. The **Log** shows the scan result and reports the current slave and phase during longer scans. You can browse the topology or cancel. The workbench enables bus controls after it has checked every slave and prepared the available PDO and SDO descriptions in **PRE-OP**.
 2. Select a slave in the left topology. Its signals appear in **Buffer · PDO**; inputs are read-only and mapped outputs can be edited directly.
 3. **SAFE-OP** starts cyclic exchange with slave outputs kept safe. **OP** allows output data to be applied. **INIT** / **PRE-OP** stop cyclic exchange; **Disconnect** also closes the connection.
 
 Recent trends are hidden until the play icon is clicked for a signal. A monitored signal stores one `float` sample for each valid I/O cycle in a 2,000-sample ring. The small range control below the play/stop icon switches between data min/max and the signal type limits. The I/O worker samples at the target cycle, while the workbench refreshes the visible plot about every 100 ms. At 500 us this is about 1 second of history, and at 10 ms it is about 20 seconds.
 
-Request **PRE-OP** before synchronous ESC register or CoE SDO access, which requires cyclic exchange to be stopped. Use **Diagnostics** and the shared **Log** to check actual states and errors; select a log entry and press **Ctrl+C** to copy it.
+CoE SDO reads and writes can run in **PRE-OP**, **SAFE-OP** and **OP** according to the object's access rights. Stop cyclic I/O before changing PDO mappings or accessing ESC registers. Use **Diagnostics** and the shared **Log** to check actual states and errors; select a log entry and press **Ctrl+C** to copy it.
 
-**CoE / SDO** lists objects from a matching ESI and, when the slave supports SDO Information, discovers online descriptions in PRE-OP. Select an object to fill its address/type, then read or write explicitly. **Refresh dictionary** reloads online descriptions; it does not read all values. Sources and partial results are marked. ESI defaults are not current values; manual addresses remain available when no dictionary is provided.
+**CoE / SDO** lists objects from a matching ESI and, when the slave supports SDO Information, loads online descriptions during the scan. Select an object to fill its address/type, then read or write explicitly. **Refresh dictionary** reloads online descriptions; it does not read all values. Sources and partial results are marked. ESI defaults are not current values; manual addresses remain available when no dictionary is provided.
 
 The target cycle defaults to **10 ms**; options are **500 us, 1, 2, 5, 10, 20, 50 and 100 ms**. Change it while disconnected, or while cyclic exchange is stopped and all slaves are in INIT/PRE-OP. Check actual timing in Diagnostics.
 

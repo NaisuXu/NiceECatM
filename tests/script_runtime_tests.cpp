@@ -49,6 +49,18 @@ bool hasErrors(const View& view) {
 int main() {
     int checks=0;
     {
+        RuntimeOptions options;options.hostTimeoutMs=10;
+        HostCallbacks host;
+        host.submit=[](const ScriptRequest&){return uint64_t{77};};
+        Runtime runtime(host,options);
+        if(!runtime.load("slow_scan.lua","ecat.current():scan()")||!runtime.start()||!waitFor(runtime,Status::Waiting))return 142;
+        std::this_thread::sleep_for(40ms);
+        if(runtime.snapshot().status!=Status::Waiting)return 143;
+        runtime.complete(77,{true,"Scan complete",{}});
+        if(!waitFor(runtime,Status::Stopped))return 144;
+        ++checks;
+    }
+    {
         Runtime runtime;Snapshot snapshot;snapshot.connection.mode=niceecatm::ConnectionMode::Programming;runtime.updateSnapshot(snapshot);
         if(!runtime.load("programming.lua","return 1")||runtime.start()||runtime.snapshot().error.empty())return 140;
         ++checks;

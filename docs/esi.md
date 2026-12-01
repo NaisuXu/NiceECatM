@@ -14,7 +14,7 @@ ESI metadata is an offline description. Its presence does not confirm that the c
 2. Restart the application so its ESI catalog loads the current files.
 3. Scan the intended adapter and select a slave in the topology.
 4. Inspect BufferPDO. Signal details show the matched ESI filename.
-5. For CoE slaves, inspect CoE · SDO for dictionary descriptions. Select an entry to fill the manual parameter editor. Online discovery requires SDO Information support and PRE-OP with cyclic exchange stopped; running cyclic I/O uses previously loaded descriptions.
+5. For CoE slaves, inspect CoE · SDO for dictionary descriptions. Select an entry to fill the manual parameter editor. When the slave supports SDO Information, the page can load its dictionary in PRE-OP, SAFE-OP or OP, including during cyclic I/O.
 
 Identity matching uses Vendor ID, Product Code and Revision. The package includes manufacturer XML files for the ASIX AX58100 and Microchip LAN9252 test devices in `esi/`.
 
@@ -50,4 +50,4 @@ Localized names are selected when supplied. An English-only description stays En
 
 The workbench ESI catalog provides display metadata. It does not implement ESI-driven slave initialization, startup-command execution, PDO remapping or modular-slot configuration. EEPROM image preparation is a separate explicit operation. A register or object write that invalidates mapping requires a new scan before typed PDO access and cyclic exchange.
 
-Scanning discovers the PDO layout and reads an initial batch of CoE signal descriptions. The workbench continues reading remaining names and types while all slaves are in PRE-OP, cyclic exchange is stopped and no script is running. The scan log identifies the ESI directory and gives the reason when a description does not match. Online object dictionary discovery remains a separate operation. CLI scan JSON includes the initial scan result, ESI directory and counts, per-slave match result and discovered `pdoEntries`.
+Scanning checks each slave in PRE-OP, reads its PDO layout, and retrieves available names, types and online dictionary descriptions. Missing metadata permits raw access to a validated process image. The scan log identifies the ESI directory and gives the reason when a description does not match. CLI scan JSON includes the completed scan result, ESI directory and counts, per-slave match result and discovered `pdoEntries`.

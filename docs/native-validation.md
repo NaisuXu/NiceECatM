@@ -37,7 +37,7 @@ The GUI smoke script uses SDL's dummy video driver and software renderer. It che
 
 Six additional offline checks inject available/current/unavailable release results in English and Chinese at the minimum window size. They verify header scroll bounds and the absence of popups; the available result displays the release hint. `--ui-smoke-update available|current|unavailable` always uses a fixture and never contacts GitHub.
 
-Online dictionary discovery has not been validated against a physical CoE slave with SDO Information. The bundled AX58100 and LAN9252 ESI files describe PDOs only; their absence of dictionary definitions is tested as an empty-description case, not treated as successful online enumeration.
+On 2026-11-30, a PRE-OP scan over the Intel interface populated nine named PDO entries and an online dictionary of 18 objects and 120 entries on one `rp30_encoder` slave. Refreshing the dictionary in OP returned the same object and entry counts with WKC 1/1. A second scan was cancelled during dictionary discovery and the controller discarded the partial connection. The bundled AX58100 and LAN9252 ESI files contain PDO definitions only.
 
 The smoke application is copied to `build/windows-mingw-release/smoke/app/`; screenshots are written under `smoke/`. This separates test preferences and script files from the installed application.
 

@@ -36,7 +36,7 @@ bus:disconnect()
 | `ecat.adapters()` | 枚举有线物理接口，返回 `name`、`description`；不切换模式、打开总线或扫描从站 |
 | `ecat.current()` | 按当前工作台连接设置取得句柄 |
 | `ecat.open(options)` | 按显式覆盖后的连接设置取得句柄 |
-| `bus:scan()` | 配置和映射从站，结束于 PRE-OP，返回含 `position`、`name`、`state`、`dc` 的数组 |
+| `bus:scan()` | 等待所有从站在 PRE-OP 完成映射及可用描述的读取，再返回含 `position`、`name`、`state`、`dc` 的数组 |
 | `bus:disconnect()` | 关闭当前总线连接 |
 | `bus:state(target, state)` | 对 `"all"` 或数字从站位置请求 INIT、PRE-OP、SAFE-OP、OP；SAFE-OP/OP 启动周期 |
 | `bus:start()` | 在 SAFE-OP/OP 启动周期交换 |
@@ -69,7 +69,7 @@ for _, signal in ipairs(bus:signals(1)) do
 end
 ```
 
-连接代次用于拒绝旧上下文中的排队命令，Lua 句柄本身不是永久绑定代次的地址。扫描或映射变化后应重新发现并绑定信号。同步 ESC/SDO 调用要求停止周期交换。写入始终检查状态、方向、映射和范围，不设置额外写入许可开关。
+连接代次用于拒绝旧上下文中的排队命令，Lua 句柄本身不是永久绑定代次的地址。扫描或映射变化后应重新发现并绑定信号。目标对象允许当前 AL 状态访问时，Lua 可在周期交换期间读写 CoE SDO。同步访问 ESC 寄存器要求先停止周期交换。写入始终检查状态、方向、映射和范围，不设置额外写入许可开关。
 
 ## 定时器与周期回调
 

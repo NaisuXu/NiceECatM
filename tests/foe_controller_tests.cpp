@@ -27,13 +27,13 @@ class MockFoe final:public Backend {
     Result unused(){return {false,"Unused mock service",{}};}
 public:
     Result adapters() override{view_.adapters={{"foe-mock","FoE mock"}};return {true,"Mock interface",{}};}
-    Result scan(const Connection& connection) override{
+    Result scan(const Connection& connection,const ScanControl&) override{
         view_.connection=connection;view_.connected=view_.mapped=true;view_.running=false;
         Slave slave;slave.position=1;slave.name="FoE mock";slave.state=slave.requested=2;slave.mailboxProtocols=4;slave.bootstrapMailbox=true;
         view_.slaves={slave};return {true,"Mock scanned",{}};
     }
     Result scanProgramming(const Connection& connection,const EepromControl&) override{
-        scan(connection);view_.mapped=false;view_.slaves[0].state=1;return {true,"Programming inventory",{}};
+        scan(connection,{});view_.mapped=false;view_.slaves[0].state=1;return {true,"Programming inventory",{}};
     }
     Result state(int,AlState state) override{
         if(!view_.connected)return unused();
@@ -74,8 +74,8 @@ public:
         if(address==0x0120&&bytes==std::vector<uint8_t>{3,0})return state(slave,AlState::Boot);
         return unused();
     }
-    Result readSdo(int,uint16_t,uint8_t,int) override{return unused();}
-    Result writeSdo(int,uint16_t,uint8_t,const std::vector<uint8_t>&) override{return unused();}
+    Result readSdo(int,uint16_t,uint8_t,int,const SdoCycleBudget&) override{return unused();}
+    Result writeSdo(int,uint16_t,uint8_t,const std::vector<uint8_t>&,const SdoCycleBudget&) override{return unused();}
     Result writeOutput(int,int,const std::vector<uint8_t>&) override{return unused();}
     void cycle() override{}
     void close() override{if(inTransfer)unsafeClose=true;view_.connected=view_.mapped=view_.running=false;view_.slaves.clear();}

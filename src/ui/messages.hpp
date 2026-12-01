@@ -131,6 +131,12 @@ inline const std::pair<const char*,const char*> messageTranslations[]={
     {"Reading programming inventory","正在读取编程设备清单"},
     {"Programming inventory ready; INIT confirmed","编程设备清单已就绪，已确认 INIT"},
     {"Programming scan cancelled.","编程扫描已取消。"},
+    {"Scan cancelled.","扫描已取消。"},
+    {"Detecting slaves for bus scan.","正在扫描并识别从站。"},
+    {"Reading PDO mapping","正在读取 PDO 映射"},
+    {"Reading PDO signal descriptions","正在读取 PDO 信号描述"},
+    {"Reading SDO dictionary","正在读取 SDO 对象字典"},
+    {"Wait for the bus scan to finish.","请等待总线扫描完成。"},
     {"EEPROM operation cancelled.","EEPROM 操作已取消。"},
     {"EEPROM operation cancelled; no EEPROM data was written.","EEPROM 操作已取消，尚未写入 EEPROM 数据。"},
     {"EEPROM written and fully verified; activation pending. Follow the device's reload or power-cycle procedure.","EEPROM 已写入且完整回读一致，等待生效，请按设备要求重新加载或重新上电。"},
@@ -190,7 +196,6 @@ inline const std::pair<const char*,const char*> messageTranslations[]={
     {"Simulated cyclic exchange running; no real hardware accessed.","模拟周期交换中，未访问真实硬件。"},
     {"Simulated cyclic exchange stopped; OP slaves are SAFE-OP.","模拟周期交换已停止，OP 从站已转为 SAFE-OP。"},
     {"Stop cyclic exchange before register access.","操作寄存器前请先停止周期交换。"},
-    {"Stop cyclic exchange before synchronous SDO access.","同步访问 SDO 前请先停止周期交换。"},
     {"Stop cyclic exchange before refreshing adapters.","刷新网卡前请先停止周期交换。"},
     {"Stop cyclic exchange before scanning devices.","扫描设备前请先停止周期交换。"},
     {"Register range must be 1–256 bytes within 0x0000–0x0FFF.","单次寄存器范围须为 1…256 字节，位于 0x0000…0x0FFF 内。"},
@@ -252,13 +257,16 @@ inline const std::pair<const char*,const char*> messageTranslations[]={
     {"ESC write timed out; actual result is unknown","ESC 写入超时，实际结果未知"},
     {"ESC configuration written; process mapping invalidated. Scan again to rebuild","ESC 配置已写入，过程映射已失效；请重新扫描以重建"},
     {"ESC register write acknowledged","ESC 寄存器写入已收到确认"},
-    {"Stop cyclic exchange before synchronous SDO access in this build","此版本同步访问 SDO 前需停止周期交换"},
+    {"SDO access is unavailable in Programming mode.","编程模式下无法访问 SDO。"},
+    {"Cyclic SDO access requires the I/O owner scheduler.","周期运行时须通过 I/O 线程调度 SDO 请求。"},
+    {"Cannot confirm target slave AL state for SDO access.","无法确认目标从站的 AL 状态，不能访问 SDO。"},
+    {"Cyclic SDO read interrupted","周期运行期间的 SDO 读取已中断"},
+    {"Cyclic SDO write interrupted; actual write result may be unknown","周期运行期间的 SDO 写入已中断，实际写入结果可能未知"},
+    {"Stop cyclic I/O before changing the PDO mapping.","修改 PDO 映射前请先停止周期 I/O。"},
     {"SDO receive capacity must be 1..65536 bytes","SDO 接收容量须为 1…65536 字节"},
     {"Slave does not declare CoE support","从站未声明 CoE 支持"},
-    {"Stop cyclic exchange before reading the SDO dictionary.","读取 SDO 对象字典前请先停止周期交换。"},
-    {"Online SDO dictionary discovery requires confirmed PRE-OP.","读取在线 SDO 对象字典需要确认的 PRE-OP 状态。"},
+    {"Online SDO dictionary discovery interrupted.","在线 SDO 对象字典读取已中断。"},
     {"Slave does not declare SDO Information support.","从站未声明支持 SDO Information。"},
-    {"Cannot confirm the selected slave's AL state for dictionary discovery.","无法确认所选从站的 AL 状态，不能读取对象字典。"},
     {"Online SDO dictionary discovery is unavailable.","在线 SDO 对象字典读取尚不可用。"},
     {"Online dictionary result expired; refresh to try again.","在线字典读取结果已过期，请刷新重试。"},
     {"Discovery budget reached; refresh to retry.","已达到字典读取时间或请求数限制，请刷新重试。"},
@@ -417,6 +425,9 @@ inline std::string translateToolMessage(const std::string& message) {
                 return result;
             }
         }
+        const auto colon=message.find(": ",6);
+        if(colon!=std::string::npos)
+            return "从站 "+message.substr(6,colon-6)+"："+translateToolMessage(message.substr(colon+2));
     }
     for(const auto* prefix:{"Online SDO dictionary complete: ","Online SDO dictionary incomplete: "}) {
         const std::string start=prefix;if(message.rfind(start,0)!=0)continue;

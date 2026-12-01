@@ -122,14 +122,18 @@ void consume(const Snapshot& s) {
     if(!s.slaves.empty()) {
         // A fresh scan starts from the first discovered slave. Subsequent
         // frames preserve an explicit user selection within that generation.
-        if(selectionGeneration!=s.generation) {
+        if(selectionGeneration!=s.generation||!selected(s)) {
             selectionGeneration=s.generation;
             ui.selected=s.slaves.front().position;
-            if(ui.requestedSlave>0) {
-                for(const auto& slave:s.slaves)if(slave.position==ui.requestedSlave){ui.selected=slave.position;break;}
+        }
+        if(ui.requestedSlave>0) {
+            for(const auto& slave:s.slaves)if(slave.position==ui.requestedSlave) {
+                ui.selected=slave.position;
                 ui.requestedSlave=0;
+                break;
             }
-        } else if(!selected(s))ui.selected=s.slaves.front().position;
+            if(s.scan.phase==ScanPhase::Idle)ui.requestedSlave=0;
+        }
     }
     const auto validAdapter=[&](const std::string& name){return std::any_of(s.adapters.begin(),s.adapters.end(),[&](const Adapter& a){return a.name==name;});};
     if(s.connection.mode==ui.config.mode&&!s.adapters.empty()&&!validAdapter(ui.config.primary)) {

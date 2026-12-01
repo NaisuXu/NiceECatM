@@ -524,8 +524,8 @@ void apiCard() {
     snippetButton("Write PDO by index","按索引写入 PDO","-- Replace with a mapped output Index / SubIndex.\necat.current():signal(1, 0x3101, 1):write(0)\n");
     snippetButton("Read ESC AL status","读取 ESC AL 状态","-- Stop cyclic I/O before synchronous ESC access.\nlocal bytes = ecat.current():register(1, 0x0130):read(2)\nlog.info(bytes)\n");
     snippetButton("Write ESC AL control","写入 ESC AL 控制","-- Stop cyclic I/O first; 02 00 requests PRE-OP.\necat.current():register(1, 0x0120):write(\"02 00\")\n");
-    snippetButton("Read SDO device name","读取 SDO 设备名称","-- Requires CoE in PRE-OP / SAFE-OP / OP with cyclic I/O stopped.\nlocal bytes = ecat.current():sdo(1, 0x1008, 0):read(128)\nlog.info(bytes) -- original hex bytes\n");
-    snippetButton("Write SDO bytes","写入 SDO 字节","-- Stop cyclic I/O; replace with a writable CoE object and its bytes.\necat.current():sdo(1, 0x8000, 0x11):write(\"00 00\")\n");
+    snippetButton("Read SDO device name","读取 SDO 设备名称","-- Requires CoE read access in the current state.\nlocal bytes = ecat.current():sdo(1, 0x1008, 0):read(128)\nlog.info(bytes) -- original hex bytes\n");
+    snippetButton("Write SDO bytes","写入 SDO 字节","-- Replace with an object writable in the current state and its bytes.\necat.current():sdo(1, 0x8000, 0x11):write(\"00 00\")\n");
     snippetButton("One-shot timer (1 s)","一次性定时器（1 s）","timer.after(1000, function()\n    log.info(\"one second elapsed\")\nend)\n");
     snippetButton("Timer (100 ms)","定时器（100 ms）","timer.every(100, function()\n    log.info(\"poll\")\nend)\n");
     snippetButton("Cancel timer","取消定时器","local timerId = timer.every(100, function()\n    log.info(\"poll\")\nend)\ntimer.after(1000, function()\n    timer.cancel(timerId)\nend)\n");
@@ -544,7 +544,7 @@ void actions(const Snapshot& snapshot) {
     ImGui::SameLine();
     if(ImGui::Button(tr("Save","保存")))saveFile();
     ImGui::SameLine();
-    ImGui::BeginDisabled(snapshot.connection.mode==ConnectionMode::Programming||ui.modeRequest!=0||foeRunning()||snapshot.busy);
+    ImGui::BeginDisabled(snapshot.connection.mode==ConnectionMode::Programming||blocked(snapshot));
     const bool run=ImGui::Button(tr("Run","运行"));
     ImGui::EndDisabled();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)&&snapshot.connection.mode==ConnectionMode::Programming)ImGui::SetTooltip("%s",tr("Scripts are unavailable in Programming mode.","编程模式下不能运行脚本。"));
