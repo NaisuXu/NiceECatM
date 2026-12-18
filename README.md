@@ -43,7 +43,7 @@ On Linux, install a C++17 compiler, CMake 3.28+, Make and the development librar
 
 ## Use
 
-1. Select the intended physical wired Ethernet adapter and scan. Scanning configures and maps responding slaves, leaving the bus in PRE-OP.
+1. Select the intended physical wired Ethernet adapter and scan. Scanning configures and maps responding slaves, prepares available PDO signal descriptions and SDO metadata per slave, then leaves the bus in PRE-OP.
 2. Select a slave in the topology. The process-data and service pages use that selection.
 3. Request SAFE-OP or OP to start cyclic exchange. INIT and PRE-OP stop cyclic exchange. SAFE-OP does not apply output values at the slave.
 4. Read input signals or edit mapped outputs directly. State, type, direction and range checks still apply.
