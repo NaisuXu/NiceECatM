@@ -12,7 +12,14 @@ Windows x64 需要 CMake 3.28+、支持 C++17 的 MinGW-w64 编译器、Make 和
 
 脚本依次配置、构建、运行 CTest 并安装到 `dist/windows-x64/`。加入 `-Clean` 可重置配置，并从随附源码重新编译目标。应用为 `NiceECatM.exe`，应用依赖与字体静态链接或嵌入，运行时仍使用 Windows 系统库。
 
-Ubuntu 需要 C++17 编译器、Make、CMake 3.28+，以及机器上所选 SDL 显示后端的开发库。以下脚本按本机 CPU 架构构建：
+在全新的 Ubuntu 环境中，构建前需要先安装编译器、构建工具、CMake 和桌面 GUI 依赖。下面的命令会安装 C++17 工具链、Make、CMake、pkg-config、可选的 libcurl 支持，以及一组可用的 X11 开发库：
+
+~~~sh
+sudo apt-get update
+sudo apt-get install build-essential cmake make pkg-config libcurl4-openssl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
+~~~
+
+安装这组依赖后，项目可以使用 X11 构建。使用 Wayland 时，也可以按 [SDL Linux 构建说明](../third_party/sdl/docs/README-linux.md) 安装对应依赖。以下脚本按本机 CPU 架构构建：
 
 ```sh
 ./scripts/build-linux.sh

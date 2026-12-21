@@ -12,7 +12,14 @@ Windows x64 requires CMake 3.28+, MinGW-w64 with a C++17 compiler, Make and wind
 
 The script configures, builds, runs CTest and installs to `dist/windows-x64/`. Add `-Clean` to reset configuration and rebuild objects from the vendored sources. The application is `NiceECatM.exe`; its application dependencies and fonts are statically linked or embedded. Windows system libraries remain runtime prerequisites.
 
-Ubuntu requires a C++17 compiler, Make, CMake 3.28+ and development libraries for the SDL display backend available on the machine. The script builds for the host CPU:
+For a fresh Ubuntu machine, install the compiler, build tools, CMake and desktop GUI dependencies before building. The following command installs a C++17 toolchain, Make, CMake, pkg-config, optional libcurl support and an X11 development baseline:
+
+~~~sh
+sudo apt-get update
+sudo apt-get install build-essential cmake make pkg-config libcurl4-openssl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
+~~~
+
+The project can use X11 with this set. Wayland users may install the corresponding SDL dependencies from [SDL's Linux build guide](../third_party/sdl/docs/README-linux.md) instead. The script builds for the host CPU:
 
 ```sh
 ./scripts/build-linux.sh

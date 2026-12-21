@@ -98,12 +98,11 @@ public:
 // This capacity is allocated BEFORE the SOEM mapper can write into the IOmap.
 constexpr size_t MapCapacity=size_t(EC_MAXSLAVE)*2*65536+1024*1024;
 
+#ifdef _WIN32
 std::string lowerAscii(std::string value) {
     for(char& c:value) if(c>='A'&&c<='Z') c=char(c-'A'+'a');
     return value;
 }
-
-#ifdef _WIN32
 bool physicalWiredAdapter(const std::string& captureName,const std::string& description) {
     // Resolve Npcap's \\Device\\NPF_{GUID} directly to the network interface.
     // GetAdaptersInfo omits interfaces without IP bindings, even though they
@@ -126,7 +125,7 @@ bool physicalWiredAdapter(const std::string& captureName,const std::string& desc
          row.PhysicalMediumType==NdisPhysicalMediumUnspecified);
 }
 #else
-bool physicalWiredAdapter(const std::string& name) {
+bool physicalWiredAdapter(const std::string& name,const std::string&) {
     if(name.empty()||name=="lo"||if_nametoindex(name.c_str())==0)return false;
     // A real Linux NIC has a device symlink in sysfs. This removes loopback,
     // bridges, veth/tun and other virtual interfaces while retaining a
