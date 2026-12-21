@@ -60,6 +60,16 @@ cmake --install build/windows-mingw-release --prefix dist/windows-x64 --strip
 
 配置时使用 `-DNICEECATM_BUILD_GUI=OFF` 可构建不含 SDL/ImGui 的 CLI；`NICEECATM_BUILD_TESTS` 控制测试目标。
 
+## 生成 Linux 发布包
+
+Linux Release 构建和测试通过后运行：
+
+```sh
+sh scripts/package-linux.sh
+```
+
+脚本会在干净的临时目录中安装文件，生成 `dist/NiceECatM-<yyyymmddhhmm>-linux-<arch>.tar.gz` 及匹配的 `.sha256` 文件。压缩包包含应用程序、中英文简要文档、项目许可证、第三方说明、ESI 文件和示例脚本，不包含开发目录 `build/` 或用户配置。压缩包不会保留文件 capability，解压后请按上文重新执行 `setcap`。
+
 ## 生成 Windows 发布包
 
 在源码目录完成 Release 构建和测试后执行：

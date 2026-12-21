@@ -60,6 +60,16 @@ cmake --install build/windows-mingw-release --prefix dist/windows-x64 --strip
 
 Use `-DNICEECATM_BUILD_GUI=OFF` at configuration to build the CLI without SDL or ImGui. `NICEECATM_BUILD_TESTS` controls the test targets.
 
+## Create a Linux release package
+
+Run this after the Linux Release build and tests succeed:
+
+```sh
+sh scripts/package-linux.sh
+```
+
+The script stages a clean installation and creates `dist/NiceECatM-<yyyymmddhhmm>-linux-<arch>.tar.gz` with a matching `.sha256` file. The archive contains the executable, concise English and Chinese README files, the project license, third-party notices, ESI descriptions and example scripts. It does not include the development `build/` directory or user preferences. File capabilities are not preserved by the archive, so apply `setcap` again after extraction as described above.
+
 ## Create a Windows release package
 
 Run from a source checkout after the Release build and tests succeed:
