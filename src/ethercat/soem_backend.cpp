@@ -130,7 +130,8 @@ bool physicalWiredAdapter(const std::string& name,const std::string&) {
     // A real Linux NIC has a device symlink in sysfs. This removes loopback,
     // bridges, veth/tun and other virtual interfaces while retaining a
     // disconnected physical port for later EtherCAT use.
-    if(!std::filesystem::exists(std::filesystem::path("/sys/class/net")/name/"device"))return false;
+    const auto sysfs=std::filesystem::path("/sys/class/net")/name;
+    if(!std::filesystem::exists(sysfs/"device")||std::filesystem::exists(sysfs/"wireless"))return false;
     const int fd=socket(AF_INET,SOCK_DGRAM,0);if(fd<0)return false;
     struct ifreq request{};std::snprintf(request.ifr_name,sizeof request.ifr_name,"%s",name.c_str());
     const bool ethernet=ioctl(fd,SIOCGIFHWADDR,&request)==0 && request.ifr_hwaddr.sa_family==ARPHRD_ETHER;

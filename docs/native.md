@@ -27,6 +27,16 @@ The project can use X11 with this set. Wayland users may install the correspondi
 
 The result is installed to `dist/linux-$(uname -m)/NiceECatM`. Add `--clean` for a configuration reset and target rebuild; set `NICEECATM_JOBS` to choose parallelism. Real EtherCAT access requires permission to use raw Ethernet sockets. Linux builds and hardware operation require validation on the target x86 or ARM machine.
 
+The Linux backend needs `CAP_NET_RAW` for the AF_PACKET socket and `CAP_NET_ADMIN` to configure the selected interface. The `libcap2-bin` package provides `setcap`; grant both capabilities once after installing or replacing the binary:
+
+```sh
+sudo apt-get install libcap2-bin
+sudo setcap cap_net_raw,cap_net_admin+eip ./dist/linux-$(uname -m)/NiceECatM
+getcap ./dist/linux-$(uname -m)/NiceECatM
+```
+
+Use a dedicated physical wired interface for EtherCAT. If a filesystem or security policy rejects file capabilities, use a privileged service or launcher. Running the CLI with `sudo` is useful for diagnosis, for example `sudo ./dist/linux-$(uname -m)/NiceECatM --scan --interface enp0s31f6`; an `Operation not permitted` error occurs before any EtherCAT frame is sent and indicates missing host privileges.
+
 Background release detection uses Windows WinHTTP or optional libcurl on Linux. Install `libcurl4-openssl-dev` before configuring Ubuntu to enable it. Without libcurl, the Linux build keeps the clickable Releases link and skips network detection. Normal desktop launches check GitHub once; CLI and UI smoke runs make no update requests. Detection never uses the EtherCAT transport, blocks the UI, opens a dialog or writes to the Log. Release tags must use the build version `yyyymmddhhmm` (an optional `v` prefix is accepted); drafts and prereleases are excluded.
 
 A Linux executable linked against shared libcurl also needs the matching runtime library on its destination system (normally Ubuntu's `libcurl4` package); build-time fallback does not remove that runtime dependency from an already linked binary.

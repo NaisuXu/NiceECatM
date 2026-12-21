@@ -27,6 +27,16 @@ sudo apt-get install build-essential cmake make pkg-config libcurl4-openssl-dev 
 
 结果安装到 `dist/linux-$(uname -m)/NiceECatM`。加入 `--clean` 可重置配置并重新编译，使用 `NICEECATM_JOBS` 设置并行数。真实 EtherCAT 访问需要原始以太网套接字权限。Linux 构建与硬件运行仍需在对应 x86 或 ARM 目标机验证。
 
+Linux 后端使用 AF_PACKET 原始套接字，需要 `CAP_NET_RAW`，同时需要 `CAP_NET_ADMIN` 配置选中的网卡。`setcap` 位于 `libcap2-bin` 包中，安装或替换二进制后执行一次：
+
+```sh
+sudo apt-get install libcap2-bin
+sudo setcap cap_net_raw,cap_net_admin+eip ./dist/linux-$(uname -m)/NiceECatM
+getcap ./dist/linux-$(uname -m)/NiceECatM
+```
+
+EtherCAT 请使用专用的物理有线网卡。如果文件系统或安全策略不允许文件 capability，请使用有权限的服务或启动器。诊断时可以先用 `sudo ./dist/linux-$(uname -m)/NiceECatM --scan --interface enp0s31f6` 验证，例如出现 `Operation not permitted` 时，失败发生在发送 EtherCAT 帧之前，表示主机权限不足。
+
 后台版本检测在 Windows 使用系统 WinHTTP，在 Linux 使用可选的 libcurl。Ubuntu 配置构建前安装 `libcurl4-openssl-dev` 即可启用；未安装时仍可点击版本号打开 Releases，但不进行网络检测。普通桌面启动时仅检查 GitHub 一次，CLI 与界面冒烟测试不发起更新请求。检测独立于 EtherCAT 传输，不阻塞界面、不弹窗、不写日志。正式发布的 tag 使用构建版本 `yyyymmddhhmm`（也接受 `v` 前缀），不检测草稿与预发布版本。
 
 若 Linux 程序链接共享 libcurl，目标系统还须安装匹配的运行库（通常为 Ubuntu 的 `libcurl4` 包）；构建时可选不代表已链接的二进制文件在运行时可以缺少该库。
