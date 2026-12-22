@@ -14,7 +14,15 @@ Project: [NiceECatM on GitHub](https://github.com/NaisuXu/NiceECatM)
 
 Click the version at the upper right to open [GitHub Releases](https://github.com/NaisuXu/NiceECatM/releases). A silent background check runs once at startup; **New version** appears beside the version when a newer stable release exists. There are no update popups or Log messages, including when offline. Download and install releases manually.
 
-For a hardware-free trial, choose **Simulation** in **CONNECTION** while disconnected, then **Scan devices**. The default is **Hardware**. Linux needs its corresponding binary and raw Ethernet permissions. Grant `CAP_NET_RAW` and `CAP_NET_ADMIN` with `sudo setcap cap_net_raw,cap_net_admin+eip ./NiceECatM` after each binary replacement. The current ZIP contains only the Windows x64 application.
+For a hardware-free trial, choose **Simulation** in **CONNECTION** while disconnected, then **Scan devices**. The default is **Hardware**. Linux needs its corresponding binary and raw Ethernet permissions. On Ubuntu, install `setcap` once and grant both capabilities after each binary replacement:
+
+```sh
+sudo apt-get install libcap2-bin
+sudo setcap cap_net_raw,cap_net_admin+eip ./NiceECatM
+getcap ./NiceECatM
+```
+
+The current ZIP contains only the Windows x64 application.
 
 ## Windows / Intel adapter setting
 

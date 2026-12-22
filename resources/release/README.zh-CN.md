@@ -14,7 +14,15 @@ NiceECatM 是 EtherCAT 图形测试工具，提供从站扫描、状态控制、
 
 点击右上角版本号可打开 [GitHub Releases](https://github.com/NaisuXu/NiceECatM/releases)。启动时在后台静默检查一次，发现更新的正式版本时在旁边显示“有新版本”。检测结果和网络不可用均不弹窗、不写日志，下载与安装由用户手动完成。
 
-无需硬件体验时，在断开状态下选择**连接配置**中的**模拟**，再点击**扫描设备**。默认使用**硬件**。Linux 需对应二进制文件和原始以太网权限。每次替换二进制文件后，使用 `sudo setcap cap_net_raw,cap_net_admin+eip ./NiceECatM` 授予所需能力。当前 ZIP 仅包含 Windows x64 应用。
+无需硬件体验时，在断开状态下选择**连接配置**中的**模拟**，再点击**扫描设备**。默认使用**硬件**。Linux 需要对应二进制文件和原始以太网权限。在 Ubuntu 上先安装一次 `setcap`，每次替换二进制文件后重新授予能力：
+
+```sh
+sudo apt-get install libcap2-bin
+sudo setcap cap_net_raw,cap_net_admin+eip ./NiceECatM
+getcap ./NiceECatM
+```
+
+当前 ZIP 仅包含 Windows x64 应用。
 
 ## Windows / Intel 网卡设置
 
