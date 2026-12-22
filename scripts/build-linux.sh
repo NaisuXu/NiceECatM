@@ -4,6 +4,18 @@
 
 set -eu
 cd "$(dirname "$0")/.."
+
+cmake_version="$(cmake --version 2>/dev/null | sed -n '1s/.* \([0-9][0-9.]*\)$/\1/p')"
+cmake_major="${cmake_version%%.*}"
+cmake_minor="${cmake_version#*.}"
+cmake_minor="${cmake_minor%%.*}"
+if [ -z "$cmake_version" ] || [ -z "$cmake_major" ] || [ -z "$cmake_minor" ] ||
+   [ "$cmake_major" -lt 3 ] || { [ "$cmake_major" -eq 3 ] && [ "$cmake_minor" -lt 28 ]; }; then
+    printf 'CMake 3.28 or newer is required. Detected: %s\n' "${cmake_version:-not found}" >&2
+    printf 'Upgrade CMake, then run this script again.\n' >&2
+    exit 1
+fi
+
 clean=false
 case "${1:-}" in
     '') ;;

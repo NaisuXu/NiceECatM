@@ -12,6 +12,8 @@ Windows x64 requires CMake 3.28+, MinGW-w64 with a C++17 compiler, Make and wind
 
 The script configures, builds, runs CTest and installs to `dist/windows-x64/`. Add `-Clean` to reset configuration and rebuild objects from the vendored sources. The application is `NiceECatM.exe`; its application dependencies and fonts are statically linked or embedded. Windows system libraries remain runtime prerequisites.
 
+The Linux script also requires CMake 3.28 or newer because the project uses CMake preset version 6. Check `cmake --version` before building. Ubuntu 22.04's repository CMake 3.22 is too old and must be upgraded separately.
+
 For a fresh Ubuntu machine, install the compiler, build tools, CMake and desktop GUI dependencies before building. The following command installs a C++17 toolchain, Make, CMake, pkg-config, optional libcurl support and an X11 development baseline:
 
 ~~~sh

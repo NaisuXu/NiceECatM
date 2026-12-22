@@ -12,6 +12,8 @@ Windows x64 需要 CMake 3.28+、支持 C++17 的 MinGW-w64 编译器、Make 和
 
 脚本依次配置、构建、运行 CTest 并安装到 `dist/windows-x64/`。加入 `-Clean` 可重置配置，并从随附源码重新编译目标。应用为 `NiceECatM.exe`，应用依赖与字体静态链接或嵌入，运行时仍使用 Windows 系统库。
 
+Linux 构建脚本同样要求 CMake 3.28 或更高版本，因为项目使用了 CMake Presets version 6。构建前请先检查 `cmake --version`。Ubuntu 22.04 软件源中的 CMake 3.22 版本过旧，需要单独升级。
+
 在全新的 Ubuntu 环境中，构建前需要先安装编译器、构建工具、CMake 和桌面 GUI 依赖。下面的命令会安装 C++17 工具链、Make、CMake、pkg-config、可选的 libcurl 支持，以及一组可用的 X11 开发库：
 
 ~~~sh
